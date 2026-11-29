@@ -14,10 +14,10 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet">
 
-  <link rel="stylesheet" href="./css/variables.css?v=9">
-  <link rel="stylesheet" href="./css/layout.css?v=9">
-  <link rel="stylesheet" href="./css/components.css?v=9">
-  <link rel="stylesheet" href="./css/modules.css?v=9">
+  <link rel="stylesheet" href="./css/variables.css?v=15">
+  <link rel="stylesheet" href="./css/layout.css?v=15">
+  <link rel="stylesheet" href="./css/components.css?v=15">
+  <link rel="stylesheet" href="./css/modules.css?v=15">
 </head>
 <body>
   <div class="app-shell">
@@ -90,6 +90,7 @@
         <div class="sidebar-tip">
           Pressione <kbd class="kbd-chip">Ctrl+K</kbd> para buscar qualquer acorde, escala ou progressão instantaneamente.
         </div>
+        <button id="btn-pwa-install" class="btn btn-primary btn-sm sidebar-install-btn" hidden></button>
       </div>
     </aside>
 
@@ -118,7 +119,6 @@
           <button id="btn-mute" class="btn btn-ghost btn-icon" title="Silenciar ou ativar áudio" aria-label="Silenciar áudio"></button>
           <button id="btn-share-link" class="btn btn-ghost btn-icon" title="Compartilhar link" aria-label="Compartilhar link"></button>
           <button id="btn-theme-toggle" class="btn btn-ghost btn-icon" title="Alternar tema claro/escuro" aria-label="Alternar tema"></button>
-          <button id="btn-pwa-install" class="btn btn-primary btn-sm" hidden></button>
         </div>
       </header>
 
@@ -164,6 +164,7 @@
             <span id="studio-bpm-val" class="mono-text">104 BPM</span>
           </div>
           <button id="studio-tap-btn" class="btn btn-secondary btn-xs">Tap Tempo</button>
+          <button id="studio-humanize-btn" class="btn btn-ghost btn-xs" title="Micro-variações orgânicas de BPM para soar humano"></button>
           <select id="studio-drum-preset" class="select-control select-xs" aria-label="Ritmo da bateria" title="Ritmo da Bateria"></select>
           <button id="btn-close-studio" class="btn btn-ghost btn-icon-sm" aria-label="Fechar painel"></button>
         </div>
@@ -175,6 +176,6 @@
   <!-- Toast Notification Host -->
   <div id="toast-host" class="toast-host" aria-live="polite"></div>
 
-  <script type="module" src="./js/app.js?v=10"></script>
+  <script type="module" src="./js/app.js?v=15"></script>
 </body>
 </html>

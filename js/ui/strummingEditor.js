@@ -1,15 +1,37 @@
 /**
  * Visual Strumming Pattern Indicator & Momentary Per-Chord Cadence Customizer
- * - Shows 8 eighth-note beats (1 e 2 e 3 e 4 e) with SVG stroke arrows (Down, Up, PM, Arp, Mute, Rest)
+ * - Supports variable step/beat counts per chord (2..16 eighth-note steps, i.e., 1 to 8 beats)
+ * - Shows dynamic beat labels (1 e 2 e 3 e 4 e 5 e 6 e 7 e 8 e) with SVG stroke icons
  * - Live active-step pulse synced with AudioEngine playback
- * - Allows per-chord stroke customization, momentary BPM override, and "Replicar para todos"
- * - Changes are strictly momentary (in-memory only, never persisted to localStorage).
+ * - Allows per-chord stroke customization, step/beat count +/- adjustment, momentary BPM, and replicate
  */
 
 import { CHORD_CADENCES, STEP_STROKES } from '../audio/audioEngine.js';
 import { icon } from './icons.js';
 
-const BEAT_LABELS = ['1', 'e', '2', 'e', '3', 'e', '4', 'e'];
+export function getBeatLabel(stepIdx) {
+  return stepIdx % 2 === 0 ? String(Math.floor(stepIdx / 2) + 1) : 'e';
+}
+
+export function formatStepsSummary(steps) {
+  const len = (steps || []).length || 8;
+  const beats = len / 2;
+  const beatStr = Number.isInteger(beats) ? `${beats}t` : `${beats.toFixed(1)}t`;
+  return `${len} batidas (${beatStr})`;
+}
+
+/**
+ * Safely resizes a chord's cadence step array (clamped 2..16 eighth-note steps).
+ * When extending, adds musical pulse ('D' on downbeats, '-' on offbeats) so the new beats are immediately editable & audible.
+ */
+export function resizeCadenceSteps(steps, targetLen) {
+  const cleanLen = Math.max(2, Math.min(16, Math.round(targetLen)));
+  const out = (steps || []).slice(0, cleanLen);
+  while (out.length < cleanLen) {
+    out.push(out.length % 2 === 0 ? 'D' : '-');
+  }
+  return out;
+}
 
 export function strokeDisplayHTML(code) {
   if (code === 'D') return `<span class="stroke-glyph stroke-d" title="Para Baixo">${icon('arrowDown', 13)}</span>`;
@@ -26,12 +48,14 @@ export function cycleStroke(currentCode) {
 }
 
 /**
- * Returns the preset label matching a step pattern, or "Customizada" if user-edited.
+ * Returns the preset label matching a step pattern, or "Cadência Custom" if user-edited or custom length.
  */
 export function getCadenceLabel(steps) {
   const sig = (steps || []).join(',');
   const match = CHORD_CADENCES.find((c) => c.steps.join(',') === sig);
-  return match ? match.label : 'Cadência Custom';
+  if (match) return match.label;
+  const len = (steps || []).length;
+  return len && len !== 8 ? `Custom (${len}p)` : 'Cadência Custom';
 }
 
 /**
@@ -49,17 +73,17 @@ export function renderInlineCadenceIconsHTML(steps) {
 
 /**
  * Stage Mode per-chord cadence box shown right below each chord diagram,
- * displaying the cadence name and live-highlighted 8-step rhythm indicator.
+ * displaying the cadence name and live-highlighted rhythm indicator (supports 2..16 steps).
  */
 export function renderStageCadenceBoxHTML(steps, { activeStep = -1, cardKey = '' } = {}) {
   const label = getCadenceLabel(steps);
   return `
     <div class="stage-cadence-box" data-stage-cad-key="${cardKey}">
       <div class="stage-cad-label">${label}</div>
-      <div class="mini-strum-strip">
+      <div class="mini-strum-strip" style="--ms-cols:${Math.min(8, Math.max(2, steps.length))}">
         ${steps.map((code, i) => `
           <div class="mini-strum-cell ${code === '-' ? 'is-rest' : ''} ${activeStep === i ? 'is-now' : ''}" data-ms-step="${i}">
-            <span class="mini-beat">${BEAT_LABELS[i]}</span>
+            <span class="mini-beat">${getBeatLabel(i)}</span>
             ${strokeDisplayHTML(code)}
           </div>
         `).join('')}
@@ -76,7 +100,7 @@ export function renderStrumStripHTML(steps, { activeStep = -1, stripId = '' } = 
     <div class="strum-strip" ${stripId ? `id="${stripId}"` : ''} aria-label="Padrão visual da levada">
       ${steps.map((code, i) => `
         <div class="strum-cell ${code === '-' ? 'is-rest' : ''} ${activeStep === i ? 'is-now' : ''}" data-sstep="${i}">
-          <span class="strum-beat">${BEAT_LABELS[i]}</span>
+          <span class="strum-beat">${getBeatLabel(i)}</span>
           ${strokeDisplayHTML(code)}
         </div>
       `).join('')}
@@ -86,6 +110,7 @@ export function renderStrumStripHTML(steps, { activeStep = -1, stripId = '' } = 
 
 /**
  * Full Interactive Momentary Cadence Editor for a specific chord (in Progressions or Composer).
+ * Now includes variable step/beat count control (2..16 steps) so each chord can have more or fewer beats!
  */
 export function renderChordCadenceEditorHTML({
   chordLabel,
@@ -96,6 +121,7 @@ export function renderChordCadenceEditorHTML({
   replicateLabel = 'Replicar para todos',
   editorId = 'cadence-editor',
 }) {
+  const len = steps.length;
   return `
     <div class="cadence-editor-panel subcard" id="${editorId}">
       <div class="cadence-editor-head">
@@ -119,6 +145,17 @@ export function renderChordCadenceEditorHTML({
         </div>
 
         <div class="pb-field">
+          <label class="pb-label">Duração deste Acorde</label>
+          <div class="ce-steps-stepper">
+            <button type="button" class="btn btn-ghost btn-xs ce-steps-adj" data-delta="-2" ${len <= 2 ? 'disabled' : ''} title="Remover 2 batidas (-1 tempo)">-2</button>
+            <button type="button" class="btn btn-ghost btn-xs ce-steps-adj" data-delta="-1" ${len <= 2 ? 'disabled' : ''} title="Remover 1 batida">-1</button>
+            <span class="badge badge-gold mono-text ce-steps-badge">${formatStepsSummary(steps)}</span>
+            <button type="button" class="btn btn-ghost btn-xs ce-steps-adj" data-delta="1" ${len >= 16 ? 'disabled' : ''} title="Adicionar 1 batida">+1</button>
+            <button type="button" class="btn btn-ghost btn-xs ce-steps-adj" data-delta="2" ${len >= 16 ? 'disabled' : ''} title="Adicionar 2 batidas (+1 tempo)">+2</button>
+          </div>
+        </div>
+
+        <div class="pb-field">
           <label class="pb-label">Base Rápida</label>
           <select class="select-control select-xs ce-preset-sel">
             <option value="">Aplicar preset neste acorde...</option>
@@ -129,12 +166,12 @@ export function renderChordCadenceEditorHTML({
         <button type="button" class="btn btn-primary btn-xs ce-preview">${icon('play', 12)} Testar Acorde</button>
       </div>
 
-      <p class="small muted-text" style="margin:8px 0 6px;">Clique em cada tempo abaixo para alternar a batida (Baixo, Cima, Palm Mute, Dedilhado, Abafado, Pausa):</p>
+      <p class="small muted-text" style="margin:8px 0 6px;">Clique em cada batida abaixo para alternar o toque, ou ajuste acima quantas batidas este acorde terá (2 a 16 passos):</p>
 
       <div class="strum-editor-grid">
         ${steps.map((code, i) => `
-          <button type="button" class="strum-edit-btn ${code === '-' ? 'is-rest' : ''} stroke-type-${code.toLowerCase()} ${activeStep === i ? 'is-now' : ''}" data-ce-step="${i}" title="Clique para alternar batida no tempo ${BEAT_LABELS[i]}">
-            <span class="strum-beat">${BEAT_LABELS[i]}</span>
+          <button type="button" class="strum-edit-btn ${code === '-' ? 'is-rest' : ''} stroke-type-${code.toLowerCase()} ${activeStep === i ? 'is-now' : ''}" data-ce-step="${i}" title="Clique para alternar batida no tempo ${getBeatLabel(i)}">
+            <span class="strum-beat">${getBeatLabel(i)}</span>
             ${strokeDisplayHTML(code)}
             <span class="strum-code-lbl">${STEP_STROKES.find((s) => s.code === code)?.label || 'Pausa'}</span>
           </button>

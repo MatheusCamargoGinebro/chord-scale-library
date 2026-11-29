@@ -1,5 +1,5 @@
 /**
- * Reusable Inline Playback Controls (BPM + Cadence Selector + Visual Strumming Arrow Indicator)
+ * Reusable Inline Playback Controls (BPM + Humanize Toggle + Cadence Selector + Visual Strumming Indicator)
  */
 
 import { AudioEngine, CHORD_CADENCES, MELODIC_CADENCES, getPresetSteps } from '../audio/audioEngine.js';
@@ -20,6 +20,7 @@ export function renderPlaybackControlsHTML({
 } = {}) {
   const options = mode === 'chord' ? CHORD_CADENCES : MELODIC_CADENCES;
   const steps = customSteps || (mode === 'chord' ? getPresetSteps(cadence) : null);
+  const humanOn = AudioEngine.humanize;
 
   return `
     <div class="inline-playback-wrap" data-pb-mode="${mode}">
@@ -36,6 +37,11 @@ export function renderPlaybackControlsHTML({
           <select id="${idPrefix}-cadence" class="select-control select-xs">
             ${options.map((c) => `<option value="${c.id}" ${c.id === cadence ? 'selected' : ''}>${c.label}</option>`).join('')}
           </select>
+        </div>
+        <div class="pb-field">
+          <button type="button" id="${idPrefix}-humanize" class="btn ${humanOn ? 'btn-gold-active' : 'btn-ghost'} btn-xs pb-humanize-btn" title="Ativar micro-variações orgânicas de tempo e dinâmica para soar mais humano">
+            ${icon('activity', 13)}<span>Humanizar</span>
+          </button>
         </div>
       </div>
       ${showStrumStrip && steps ? `
@@ -56,6 +62,15 @@ export function highlightStrumStep(container, idPrefix, stepIdx) {
   });
 }
 
+export function syncAllHumanizeButtons() {
+  const on = AudioEngine.humanize;
+  document.querySelectorAll('.pb-humanize-btn, #studio-humanize-btn, #jam-tog-humanize').forEach((btn) => {
+    btn.classList.toggle('btn-gold-active', on);
+    btn.classList.toggle('btn-ghost', !on);
+    btn.setAttribute('aria-pressed', String(on));
+  });
+}
+
 export function bindPlaybackControls(container, {
   mode = 'chord',
   idPrefix = 'pb',
@@ -66,6 +81,7 @@ export function bindPlaybackControls(container, {
   const rangeEl = container.querySelector(`#${idPrefix}-bpm-range`);
   const numEl = container.querySelector(`#${idPrefix}-bpm`);
   const cadEl = container.querySelector(`#${idPrefix}-cadence`);
+  const humEl = container.querySelector(`#${idPrefix}-humanize`);
 
   const updateBpm = (val) => {
     const clean = Math.max(40, Math.min(220, Math.round(Number(val) || 100)));
@@ -84,6 +100,12 @@ export function bindPlaybackControls(container, {
 
   rangeEl?.addEventListener('input', (e) => updateBpm(e.target.value));
   numEl?.addEventListener('change', (e) => updateBpm(e.target.value));
+
+  humEl?.addEventListener('click', () => {
+    const on = AudioEngine.toggleHumanize();
+    Storage.savePrefs({ humanize: on });
+    syncAllHumanizeButtons();
+  });
 
   cadEl?.addEventListener('change', (e) => {
     const val = e.target.value;

@@ -13,6 +13,7 @@ import { ExportTools } from './ui/exportTools.js';
 import { icon } from './ui/icons.js';
 import { GlobalSearch } from './ui/globalSearch.js';
 import { TunerModal } from './ui/tunerModal.js';
+import { syncAllHumanizeButtons } from './ui/playbackBar.js';
 
 import { ModChords } from './modules/modChords.js';
 import { ModFretboard } from './modules/modFretboard.js';
@@ -54,6 +55,7 @@ const App = {
     Theory.setTuning(prefs.tuning || 'standard');
     Theory.leftHanded = Boolean(prefs.leftHanded);
     AudioEngine.setTone(prefs.guitarTone || 'acoustic');
+    AudioEngine.setHumanize(Boolean(prefs.humanize));
     RhythmEngine.setBpm(prefs.bpm || 104);
     if (prefs.metroRhythm) RhythmEngine.setMetronomeRhythm(prefs.metroRhythm);
 
@@ -104,11 +106,12 @@ const App = {
     setHtml('btn-mute', icon('volumeOn', 16));
     setHtml('btn-share-link', icon('share', 16));
     setHtml('btn-theme-toggle', icon('sun', 16));
-    setHtml('btn-pwa-install', `${icon('download', 15)}<span>Instalar</span>`);
+    setHtml('btn-pwa-install', `${icon('download', 15)}<span>Instalar App</span>`);
     setHtml('studio-dock-title', `${icon('drum', 16)}<span>Estúdio de Ritmo</span>`);
     setHtml('studio-metro-btn', `${icon('metronome', 15)}<span>Metrônomo</span>`);
     setHtml('studio-drum-btn', `${icon('drum', 15)}<span>Bateria</span>`);
     setHtml('studio-stop-btn', `${icon('stop', 14)}<span>Parar</span>`);
+    setHtml('studio-humanize-btn', `${icon('activity', 13)}<span>Humanizar</span>`);
     setHtml('btn-close-studio', icon('close', 15));
   },
 
@@ -236,6 +239,7 @@ const App = {
     const bpmRange = document.getElementById('studio-bpm-range');
     const bpmVal = document.getElementById('studio-bpm-val');
     const tapBtn = document.getElementById('studio-tap-btn');
+    const humanizeBtn = document.getElementById('studio-humanize-btn');
     const presetSel = document.getElementById('studio-drum-preset');
     const gridEl = document.getElementById('drum-sequencer-grid');
     const ledsEl = document.getElementById('beat-leds');
@@ -289,6 +293,7 @@ const App = {
       if (metroRhythmSel) metroRhythmSel.value = RhythmEngine.metroRhythmId;
       metroBtn?.classList.toggle('btn-gold-active', RhythmEngine.metronomeOn);
       drumBtn?.classList.toggle('btn-accent-active', RhythmEngine.drumsOn);
+      syncAllHumanizeButtons();
     };
 
     renderBeatLeds();
@@ -316,6 +321,15 @@ const App = {
       Storage.savePrefs({ bpm: RhythmEngine.bpm });
       syncUi();
     });
+
+    humanizeBtn?.addEventListener('click', () => {
+      const on = AudioEngine.toggleHumanize();
+      Storage.savePrefs({ humanize: on });
+      syncAllHumanizeButtons();
+      this.toast(on ? 'Humanização de BPM ativada (micro-variações orgânicas).' : 'Humanização de BPM desativada (tempo exato).');
+    });
+
+    AudioEngine.subscribeHumanize(() => syncAllHumanizeButtons());
 
     presetSel?.addEventListener('change', (e) => {
       RhythmEngine.loadPreset(e.target.value);

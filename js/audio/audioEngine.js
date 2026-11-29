@@ -201,6 +201,9 @@ class GuitarAudioEngine {
     this.tone = 'acoustic';
     this.volume = 0.76;
     this.muted = false;
+    this.humanize = false;
+    this.humanDriftMs = 0;
+    this.humanizeListeners = new Set();
     this.activeTimers = [];
     this.activeVoices = [];
     this.isLooping = false;
@@ -209,6 +212,49 @@ class GuitarAudioEngine {
     this.playbackSessionId = 0;
     this.ksBufferCache = new Map(); // Bounded LRU cache of synthesized KS anchor AudioBuffers
     this.tubeCurveCache = new Map();
+  }
+
+  setHumanize(enabled) {
+    this.humanize = Boolean(enabled);
+    if (!this.humanize) this.humanDriftMs = 0;
+    this.humanizeListeners.forEach((fn) => {
+      try { fn(this.humanize); } catch {}
+    });
+  }
+
+  toggleHumanize() {
+    this.setHumanize(!this.humanize);
+    return this.humanize;
+  }
+
+  subscribeHumanize(fn) {
+    this.humanizeListeners.add(fn);
+    return () => this.humanizeListeners.delete(fn);
+  }
+
+  /**
+   * Generates organic, subtle human micro-timing variation (smooth breathing drift + soft groove jitter).
+   * Always returns 0 when humanize is disabled.
+   */
+  getHumanizeDelayMs(stepDurMs = 250) {
+    if (!this.humanize) return 0;
+    // Gentle random-walk tempo breathing (clamped to +/-13ms)
+    this.humanDriftMs = Math.max(-13, Math.min(13, this.humanDriftMs * 0.82 + (Math.random() - Math.random()) * 5.2));
+    // Soft triangular-distribution micro-jitter (proportional to step duration so fast notes stay tight)
+    const maxJitter = Math.min(10, stepDurMs * 0.045);
+    const jitter = (Math.random() - Math.random()) * maxJitter;
+    const total = this.humanDriftMs + jitter;
+    return Math.max(-stepDurMs * 0.11, Math.min(stepDurMs * 0.13, total));
+  }
+
+  getHumanizeVelocity(vel) {
+    if (!this.humanize) return vel;
+    return Math.max(0.45, Math.min(1.0, vel * (1 + (Math.random() - 0.5) * 0.14)));
+  }
+
+  getHumanizeStrumMs(strumMs) {
+    if (!this.humanize) return strumMs;
+    return Math.max(6, strumMs + (Math.random() - 0.5) * 7);
   }
 
   ensureContext() {
@@ -555,8 +601,9 @@ class GuitarAudioEngine {
 
   /**
    * Plays a single note using the active tone preset (Physical Modeling OR Digital Synth).
+   * Supports guitar tab articulations: '' | 'h' | 'p' | 't' | 'pm' | '/' | '\\' | 'b' | '~'.
    */
-  playNote(midi, duration = 1.8, delaySec = 0, velocity = 0.82, { palmMute = false, legato = false, absTime = null } = {}) {
+  playNote(midi, duration = 1.8, delaySec = 0, velocity = 0.82, { palmMute = false, legato = false, absTime = null, tech = '', bendSemitones = null, vib = false } = {}) {
     if (this.muted || midi === null || midi === undefined) return;
     const ctx = this.ensureContext();
     const preset = getTonePreset(this.tone);
@@ -569,34 +616,108 @@ class GuitarAudioEngine {
       : ctx.currentTime + SCHEDULE_LOOKAHEAD_SEC + Math.max(0, delaySec);
 
     const shiftedMidi = midi + (preset.octaveShift || 0);
+    const effPalmMute = palmMute || tech === 'pm';
+    const effLegato = legato || tech === 'h' || tech === 'p' || tech === 't' || tech === 'r';
+    const effVelocity = this.getHumanizeVelocity(tech === 't' ? Math.min(1.0, velocity * 1.08) : velocity);
 
     if (preset.engine === 'ks' || preset.engine === 'ks12') {
-      this.playPhysicalPluck(ctx, preset, shiftedMidi, duration, now, velocity, { palmMute, legato });
+      this.playPhysicalPluck(ctx, preset, shiftedMidi, duration, now, effVelocity, { palmMute: effPalmMute, legato: effLegato, tech, bendSemitones, vib });
       if (preset.engine === 'ks12') {
         const pairMidi = shiftedMidi < 57 ? shiftedMidi + 12 : shiftedMidi;
-        this.playPhysicalPluck(ctx, preset, pairMidi, duration * 0.92, now + 0.007, velocity * 0.52, {
-          palmMute,
-          legato,
+        this.playPhysicalPluck(ctx, preset, pairMidi, duration * 0.92, now + 0.007, effVelocity * 0.52, {
+          palmMute: effPalmMute,
+          legato: effLegato,
           detuneCents: shiftedMidi < 57 ? 4 : 9,
+          tech,
+          bendSemitones,
+          vib,
         });
       }
       return;
     }
 
-    this.playDigitalSynth(ctx, preset, shiftedMidi, duration, now, velocity, { palmMute, legato });
+    this.playDigitalSynth(ctx, preset, shiftedMidi, duration, now, effVelocity, { palmMute: effPalmMute, legato: effLegato, tech, bendSemitones, vib });
   }
 
-  playPhysicalPluck(ctx, preset, midi, duration, now, velocity, { palmMute = false, legato = false, detuneCents = 0 } = {}) {
+  /**
+   * Applies pitch/modulation articulations (hammer-on, pull-off, tap, slide in/out,
+   * exact semitone bend 9(11)/7(8), pre-bend release (11)9, and vibrato ~).
+   */
+  applyArticulationToDetune(ctx, detuneParam, baseCents, tech, now, dur, sources, extras, { bendSemitones = null, vib = false } = {}) {
+    const attachVibrato = (delaySec = 0.07) => {
+      const vibOsc = ctx.createOscillator();
+      vibOsc.type = 'sine';
+      vibOsc.frequency.value = 5.6;
+      const vibG = ctx.createGain();
+      const rampStart = now + Math.min(delaySec, dur * 0.35);
+      vibG.gain.setValueAtTime(0, now);
+      vibG.gain.setValueAtTime(0, rampStart);
+      vibG.gain.linearRampToValueAtTime(22, Math.min(now + dur, rampStart + 0.08));
+      vibOsc.connect(vibG);
+      vibG.connect(detuneParam);
+      vibOsc.start(now);
+      vibOsc.stop(now + dur + 0.04);
+      sources.push(vibOsc);
+      extras.push(vibG);
+    };
+
+    if ((!tech || tech === 'pm') && !vib) {
+      detuneParam.setValueAtTime(baseCents, now);
+      return;
+    }
+    if (tech === 'h') {
+      detuneParam.setValueAtTime(baseCents - 150, now);
+      detuneParam.linearRampToValueAtTime(baseCents, now + Math.min(0.032, dur * 0.3));
+    } else if (tech === 'p') {
+      detuneParam.setValueAtTime(baseCents + 150, now);
+      detuneParam.linearRampToValueAtTime(baseCents, now + Math.min(0.032, dur * 0.3));
+    } else if (tech === 't') {
+      detuneParam.setValueAtTime(baseCents + 35, now);
+      detuneParam.linearRampToValueAtTime(baseCents, now + 0.016);
+    } else if (tech === '/') {
+      detuneParam.setValueAtTime(baseCents - 300, now);
+      detuneParam.linearRampToValueAtTime(baseCents, now + Math.min(0.095, dur * 0.45));
+    } else if (tech === '\\') {
+      const slideStart = now + Math.min(dur * 0.52, Math.max(0.06, dur - 0.16));
+      detuneParam.setValueAtTime(baseCents, now);
+      detuneParam.setValueAtTime(baseCents, slideStart);
+      detuneParam.linearRampToValueAtTime(baseCents - 400, now + dur);
+    } else if (tech === 'b') {
+      const centsDelta = Number.isFinite(bendSemitones) ? Math.max(50, Math.min(500, bendSemitones * 100)) : 200;
+      const bendPeak = now + Math.min(0.15, dur * 0.46);
+      detuneParam.setValueAtTime(baseCents, now);
+      detuneParam.linearRampToValueAtTime(baseCents + centsDelta, bendPeak);
+      if (vib) attachVibrato(Math.min(0.16, dur * 0.48));
+      return;
+    } else if (tech === 'r') {
+      // Pre-bend release: starts bent UP by bendSemitones and smoothly releases down to base fret
+      const centsDelta = Number.isFinite(bendSemitones) ? Math.max(50, Math.min(500, bendSemitones * 100)) : 200;
+      const relEnd = now + Math.min(0.16, dur * 0.55);
+      detuneParam.setValueAtTime(baseCents + centsDelta, now);
+      detuneParam.linearRampToValueAtTime(baseCents, relEnd);
+      if (vib) attachVibrato(Math.min(0.17, dur * 0.56));
+      return;
+    } else if (tech === '~') {
+      detuneParam.setValueAtTime(baseCents, now);
+      attachVibrato(0.06);
+      return;
+    } else {
+      detuneParam.setValueAtTime(baseCents, now);
+    }
+
+    if (vib) attachVibrato(0.07);
+  }
+
+  playPhysicalPluck(ctx, preset, midi, duration, now, velocity, { palmMute = false, legato = false, detuneCents = 0, tech = '', bendSemitones = null, vib = false } = {}) {
     const { buffer, playbackRate } = this.getCachedKSBuffer(ctx, preset, midi, palmMute, legato);
     const src = ctx.createBufferSource();
     src.buffer = buffer;
 
-    // Exact pitch via playbackRate + subtle humanization detune
+    // Exact pitch via playbackRate + subtle humanization detune + guitar tab articulation
     const humanDetune = (Math.random() - 0.5) * 2.0 + detuneCents;
-    const finalRate = playbackRate * Math.pow(2, humanDetune / 1200);
-    src.playbackRate.setValueAtTime(finalRate, now);
+    src.playbackRate.setValueAtTime(playbackRate, now);
 
-    const maxBufDur = buffer.duration / finalRate;
+    const maxBufDur = buffer.duration / playbackRate;
     const actualDur = Math.max(0.12, palmMute ? Math.min(duration, 0.30, maxBufDur) : Math.min(duration + 0.35, maxBufDur));
     const holdEnd = Math.max(now + 0.02, now + actualDur - Math.min(0.14, actualDur * 0.45));
 
@@ -612,11 +733,14 @@ class GuitarAudioEngine {
     const sources = [src];
     const extras = [];
 
+    this.applyArticulationToDetune(ctx, src.detune, humanDetune, tech, now, actualDur, sources, extras, { bendSemitones, vib });
+
     // Lightweight Chorus doubling voice (no extra filters — shares toneBusInput!)
     if (preset.chorus) {
       const src2 = ctx.createBufferSource();
       src2.buffer = buffer;
-      src2.playbackRate.setValueAtTime(playbackRate * Math.pow(2, (humanDetune + 10) / 1200), now);
+      src2.playbackRate.setValueAtTime(playbackRate, now);
+      src2.detune.setValueAtTime(humanDetune + 10, now);
       const g2 = ctx.createGain();
       g2.gain.value = 0.48;
       src2.connect(g2);
@@ -644,7 +768,7 @@ class GuitarAudioEngine {
    * Rich Digital Synthesizer Engines (Rhodes FM, Analog Pad, EDM Pluck, DX7 Bell, Organ B3, Lo-Fi, Chiptune).
    * All routed cleanly through shared synthBusInput with automatic onended cleanup & polyphony capping.
    */
-  playDigitalSynth(ctx, preset, midi, duration, now, velocity, { palmMute = false, legato = false } = {}) {
+  playDigitalSynth(ctx, preset, midi, duration, now, velocity, { palmMute = false, legato = false, tech = '', bendSemitones = null, vib = false } = {}) {
     const freq = Theory.midiToFreq(midi);
     const dur = Math.max(0.18, palmMute ? Math.min(duration, 0.26) : Math.max(0.45, Math.min(duration, 2.2)));
     const env = ctx.createGain();
@@ -654,6 +778,9 @@ class GuitarAudioEngine {
     const cleanupNodes = [env];
 
     const finalize = (primaryOsc, stopAt) => {
+      if (((tech && tech !== 'pm') || vib) && primaryOsc.detune) {
+        this.applyArticulationToDetune(ctx, primaryOsc.detune, 0, tech, now, dur, sources, cleanupNodes, { bendSemitones, vib });
+      }
       const voice = { env, sources, released: false };
       this.registerVoice(voice);
       primaryOsc.onended = () => {
@@ -661,8 +788,10 @@ class GuitarAudioEngine {
         for (const n of cleanupNodes) { try { n.disconnect(); } catch {} }
       };
       for (const o of sources) {
-        o.start(now);
-        o.stop(stopAt);
+        try {
+          o.start(now);
+          o.stop(stopAt);
+        } catch {}
       }
     };
 
@@ -910,7 +1039,8 @@ class GuitarAudioEngine {
     if (!valid.length || this.muted) return;
     const ctx = this.ensureContext();
     const ordered = direction === 'up' ? valid.slice().reverse() : valid.slice();
-    const stepSec = (arpeggiate ? 120 : strumMs) / 1000;
+    const effStrum = arpeggiate ? 120 : this.getHumanizeStrumMs(strumMs);
+    const stepSec = effStrum / 1000;
     // Capture ONE single audio clock anchor BEFORE the loop so all strings stay strictly in time
     const baseTime = ctx.currentTime + SCHEDULE_LOOKAHEAD_SEC;
     ordered.forEach((m, i) => {
@@ -936,35 +1066,126 @@ class GuitarAudioEngine {
     }
   }
 
+  /**
+   * Schedules a variable-length chord bar (2..16 eighth-note steps) with optional BPM humanization.
+   * Returns total nominal duration in milliseconds.
+   */
   scheduleChordBar(midis, { bpm = 104, cadence = this.chordCadence, customSteps = null, baseDelayMs = 0, sessionId = this.playbackSessionId, onBeatStep = null } = {}) {
     const valid = midis.filter((m) => m !== null && m !== undefined);
-    if (!valid.length) return;
-
-    const steps = Array.isArray(customSteps) && customSteps.length === 8
+    const steps = Array.isArray(customSteps) && customSteps.length >= 1
       ? customSteps
       : getPresetSteps(cadence);
 
     const eighthMs = (60000 / bpm) / 2;
     const eighthSec = eighthMs / 1000;
+    if (!valid.length) return steps.length * eighthMs;
 
     steps.forEach((stroke, sIdx) => {
+      const humanOffset = this.getHumanizeDelayMs(eighthMs);
+      const fireMs = Math.max(0, baseDelayMs + sIdx * eighthMs + humanOffset);
       const t = setTimeout(() => {
         if (sessionId !== this.playbackSessionId) return;
         this.triggerStroke(valid, stroke, sIdx, eighthSec);
         if (onBeatStep) onBeatStep(sIdx, Math.floor(sIdx / 2));
-      }, Math.max(0, baseDelayMs + sIdx * eighthMs));
+      }, fireMs);
       this.activeTimers.push(t);
     });
+
+    return steps.length * eighthMs;
+  }
+
+  /**
+   * Schedules a Guitar Tablature / Riff block with per-column durations & articulations
+   * (hammer-on, pull-off, tap, palm mute, slide in/out, bend, vibrato, dead note).
+   * Returns total nominal duration in milliseconds.
+   */
+  scheduleTabBar(tab, tuning = Theory.getTuning(), { bpm = 104, baseDelayMs = 0, sessionId = this.playbackSessionId, onCol = null } = {}) {
+    const cols = tab?.cols || [];
+    const beatMs = 60000 / bpm;
+    if (!cols.length) return beatMs * 2;
+
+    const strCount = tuning.strings || tuning.midi.length;
+    let cursorMs = 0;
+
+    cols.forEach((col, colIdx) => {
+      const colBeats = Math.max(0.06, Number(col.dur) || 0.5);
+      const colMs = colBeats * beatMs;
+      const colSec = colMs / 1000;
+      const humanOffset = this.getHumanizeDelayMs(colMs);
+      const fireMs = Math.max(0, baseDelayMs + cursorMs + humanOffset);
+
+      const t = setTimeout(() => {
+        if (sessionId !== this.playbackSessionId) return;
+        const notesMap = col.notes || {};
+        const entries = Object.entries(notesMap)
+          .map(([sKey, val]) => ({ vStr: Number(sKey), val }))
+          .filter((e) => e.vStr >= 0 && e.vStr < strCount && e.val !== null && e.val !== undefined)
+          .sort((a, b) => b.vStr - a.vStr); // Low string -> high string natural pluck order
+
+        if (entries.length) {
+          const ctx = this.ensureContext();
+          const baseTime = ctx.currentTime + SCHEDULE_LOOKAHEAD_SEC;
+          entries.forEach((entry, idx) => {
+            const noteObj = typeof entry.val === 'object' ? entry.val : { fret: entry.val, tech: '' };
+            const { fret, tech = '', bendTo, bendFrom, vib = false } = noteObj;
+            if (fret === 'x' || fret === 'X') {
+              this.playPercussiveMute();
+              return;
+            }
+            const fretNum = Number(fret);
+            if (!Number.isFinite(fretNum) || fretNum < 0) return;
+            const openMidi = tuning.midi[strCount - 1 - entry.vStr];
+            if (openMidi === undefined) return;
+            const midi = openMidi + fretNum;
+            const spreadSec = entries.length > 1 ? idx * 0.011 : 0;
+            let bendSemitones = null;
+            if (tech === 'b' && Number.isFinite(Number(bendTo))) bendSemitones = Math.max(0.5, Number(bendTo) - fretNum);
+            else if (tech === 'r' && Number.isFinite(Number(bendFrom))) bendSemitones = Math.max(0.5, Number(bendFrom) - fretNum);
+            this.playNote(midi, Math.max(0.22, colSec * 1.15), spreadSec, 0.86, {
+              palmMute: tech === 'pm',
+              legato: tech === 'h' || tech === 'p' || tech === 't' || tech === 'r',
+              tech,
+              bendSemitones,
+              vib,
+              absTime: baseTime,
+            });
+          });
+        }
+        if (onCol) onCol(colIdx, Math.floor((cursorMs / beatMs) % 4));
+      }, fireMs);
+      this.activeTimers.push(t);
+      cursorMs += colMs;
+    });
+
+    return cursorMs;
+  }
+
+  playTab(tab, { bpm = 104, tuning = Theory.getTuning(), loop = false, onCol = null, onEnd = null } = {}) {
+    this.stopSequence();
+    if (!tab || !tab.cols || !tab.cols.length) return;
+    const sessionId = this.playbackSessionId;
+
+    const runPass = () => {
+      if (sessionId !== this.playbackSessionId) return;
+      const totalMs = this.scheduleTabBar(tab, tuning, { bpm, baseDelayMs: 0, sessionId, onCol });
+      const endT = setTimeout(() => {
+        if (sessionId !== this.playbackSessionId) return;
+        if (this.isLooping && loop) runPass();
+        else if (onEnd) onEnd();
+      }, totalMs + 40);
+      this.activeTimers.push(endT);
+    };
+    this.isLooping = loop;
+    runPass();
   }
 
   playChordWithCadence(midis, { bpm = 104, cadence = this.chordCadence, customSteps = null, loop = false, onBeatStep = null, onEnd = null } = {}) {
     this.stopSequence();
     const sessionId = this.playbackSessionId;
-    const barMs = (60000 / bpm) * 4;
 
     const runPass = () => {
       if (sessionId !== this.playbackSessionId) return;
-      this.scheduleChordBar(midis, { bpm, cadence, customSteps, baseDelayMs: 0, sessionId, onBeatStep });
+      const barMs = this.scheduleChordBar(midis, { bpm, cadence, customSteps, baseDelayMs: 0, sessionId, onBeatStep });
       const endT = setTimeout(() => {
         if (sessionId !== this.playbackSessionId) return;
         if (this.isLooping && loop) runPass();
@@ -999,11 +1220,12 @@ class GuitarAudioEngine {
     const runPass = () => {
       if (sessionId !== this.playbackSessionId) return;
       seq.forEach((midi, idx) => {
+        const humanOffset = this.getHumanizeDelayMs(stepMs);
         const t = setTimeout(() => {
           if (sessionId !== this.playbackSessionId) return;
           this.playNote(midi, Math.max(0.45, (stepMs / 1000) * (legato ? 2.2 : 1.7)), 0, 0.85, { palmMute, legato });
           if (onStep) onStep(midi, idx);
-        }, idx * stepMs);
+        }, Math.max(0, idx * stepMs + humanOffset));
         this.activeTimers.push(t);
       });
 
@@ -1019,44 +1241,61 @@ class GuitarAudioEngine {
     runPass();
   }
 
-  playProgression(chordItems, { bpm = 104, cadence = this.chordCadence, loop = false, onChord = null, onBeatStep = null, onEnd = null } = {}) {
+  /**
+   * Plays a mixed progression of Chords (with variable step lengths) and Guitar Tabs/Riffs seamlessly!
+   */
+  playProgression(chordItems, { bpm = 104, cadence = this.chordCadence, loop = false, onChord = null, onBeatStep = null, onTabCol = null, onEnd = null } = {}) {
     this.stopSequence();
     if (!chordItems || !chordItems.length) return;
 
     const sessionId = this.playbackSessionId;
-    const barMs = (60000 / bpm) * 4;
 
     const runPass = () => {
       if (sessionId !== this.playbackSessionId) return;
-      chordItems.forEach((item, idx) => {
-        const midis = Array.isArray(item) ? item : item.midis;
-        const customSteps = Array.isArray(item) ? null : item.customSteps;
-        const chordCadence = Array.isArray(item) ? cadence : (item.cadence || cadence);
-        const offset = idx * barMs;
+      let cursorMs = 0;
 
+      chordItems.forEach((item, idx) => {
+        const offset = cursorMs;
         const notifyT = setTimeout(() => {
           if (sessionId !== this.playbackSessionId) return;
           if (onChord) onChord(idx);
         }, offset);
         this.activeTimers.push(notifyT);
 
-        this.scheduleChordBar(midis, {
-          bpm,
-          cadence: chordCadence,
-          customSteps,
-          baseDelayMs: offset,
-          sessionId,
-          onBeatStep: (stepIdx, beatIdx) => {
-            if (onBeatStep) onBeatStep(idx, stepIdx, beatIdx);
-          },
-        });
+        if (item && item.kind === 'tab') {
+          const tabMs = this.scheduleTabBar(item.tab, item.tuning || Theory.getTuning(), {
+            bpm,
+            baseDelayMs: offset,
+            sessionId,
+            onCol: (colIdx, beatIdx) => {
+              if (onTabCol) onTabCol(idx, colIdx, beatIdx);
+              if (onBeatStep) onBeatStep(idx, colIdx, beatIdx);
+            },
+          });
+          cursorMs += tabMs;
+        } else {
+          const midis = Array.isArray(item) ? item : item.midis;
+          const customSteps = Array.isArray(item) ? null : item.customSteps;
+          const chordCadence = Array.isArray(item) ? cadence : (item.cadence || cadence);
+          const barMs = this.scheduleChordBar(midis, {
+            bpm,
+            cadence: chordCadence,
+            customSteps,
+            baseDelayMs: offset,
+            sessionId,
+            onBeatStep: (stepIdx, beatIdx) => {
+              if (onBeatStep) onBeatStep(idx, stepIdx, beatIdx);
+            },
+          });
+          cursorMs += barMs;
+        }
       });
 
       const endTimer = setTimeout(() => {
         if (sessionId !== this.playbackSessionId) return;
         if (this.isLooping && loop) runPass();
         else if (onEnd) onEnd();
-      }, chordItems.length * barMs);
+      }, cursorMs);
       this.activeTimers.push(endTimer);
     };
 

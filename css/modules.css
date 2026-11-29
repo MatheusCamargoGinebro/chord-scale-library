@@ -214,19 +214,34 @@
 }
 
 .composer-chords-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(195px, 1fr));
+  display: flex;
+  flex-wrap: wrap;
+  align-items: stretch;
   gap: 14px;
   margin-bottom: 14px;
 }
 
 .composer-chord-card {
+  flex: 0 1 215px;
+  min-width: 195px;
+  max-width: 245px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
   background: var(--bg-subcard);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
   padding: 12px;
   text-align: center;
-  transition: all var(--transition);
+  overflow: hidden;
+  transition: border-color var(--transition), box-shadow var(--transition), transform var(--transition);
+}
+
+.ccard-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
 }
 
 .composer-chord-card:hover {
@@ -1626,6 +1641,393 @@
 
 .jam-stage-next .jam-next-chord-row {
   justify-content: flex-end;
+}
+
+/* --- Variable Cadence Stepper & Interactive Guitar Tablature (TAB / Riffs) --- */
+.ce-steps-stepper {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.ce-steps-badge {
+  min-width: 112px;
+  justify-content: center;
+}
+
+.mini-strum-strip {
+  grid-template-columns: repeat(var(--ms-cols, 8), minmax(0, 1fr));
+}
+
+.summary-tab-tag {
+  border-color: rgba(56, 189, 248, 0.45);
+  color: var(--accent-blue);
+}
+
+.composer-tab-card {
+  flex: 1 1 300px;
+  min-width: 260px;
+  max-width: 420px;
+  border-color: rgba(56, 189, 248, 0.32);
+}
+
+.stage-tab-card {
+  min-width: 280px;
+  max-width: 420px;
+}
+
+.tab-card-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13.5px;
+}
+
+.ccard-tab-click {
+  cursor: pointer;
+  margin-top: 6px;
+}
+
+.tab-visual-preview {
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  padding: 8px 10px;
+  overflow-x: auto;
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+.tab-preview-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: max-content;
+}
+
+.tab-prev-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  line-height: 1.35;
+}
+
+.tab-str-lbl {
+  width: 14px;
+  font-weight: 800;
+  color: var(--accent-gold);
+  text-align: center;
+  flex-shrink: 0;
+}
+
+.tab-bar-pipe {
+  color: var(--text-muted);
+  font-weight: 700;
+}
+
+.tab-prev-cells {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.tab-prev-cell {
+  min-width: 26px;
+  padding: 1px 3px;
+  text-align: center;
+  border-radius: 4px;
+  color: var(--text-muted);
+  font-weight: 600;
+  transition: background 0.1s ease, color 0.1s ease;
+}
+
+.tab-prev-cell.has-note {
+  color: var(--text-primary);
+  font-weight: 800;
+}
+
+.tab-prev-cell.is-pm {
+  color: #ea580c;
+}
+
+.tab-prev-cell.is-now {
+  background: var(--accent-gold);
+  color: #090d16;
+  font-weight: 900;
+}
+
+/* Interactive Tab Editor Panel */
+.tab-editor-panel {
+  margin-top: 14px;
+  padding: 14px;
+  border-color: rgba(56, 189, 248, 0.4);
+}
+
+.tab-editor-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.tab-matrix-scroll {
+  overflow-x: auto;
+  padding: 4px 0 8px;
+}
+
+.tab-matrix {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: max-content;
+}
+
+.tab-m-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.tab-m-str-head,
+.tab-m-str-lbl {
+  width: 44px;
+  text-align: center;
+  font-family: var(--font-mono);
+  font-weight: 800;
+  font-size: 12px;
+  flex-shrink: 0;
+}
+
+.tab-m-str-head {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  text-transform: uppercase;
+}
+
+.tab-m-str-lbl {
+  color: var(--accent-gold);
+  background: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  padding: 5px 0;
+}
+
+.tab-m-cells {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.tab-range-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 8px 10px;
+  margin-bottom: 10px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+}
+
+.tab-range-lbl {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--text-secondary);
+}
+
+.tab-col-hdr {
+  width: 62px;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 2px;
+  padding: 4px 3px;
+  border-radius: 6px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  cursor: pointer;
+  user-select: none;
+  transition: border-color var(--transition), background var(--transition), color var(--transition);
+}
+
+.tab-col-hdr:hover,
+.tab-col-hdr:focus-visible {
+  border-color: var(--accent-gold);
+  outline: none;
+}
+
+.tab-col-hdr.selected {
+  border-color: var(--accent-blue);
+  background: rgba(56, 189, 248, 0.14);
+  color: var(--text-primary);
+}
+
+.tab-col-hdr.in-range {
+  border-color: rgba(56, 189, 248, 0.65);
+  background: rgba(56, 189, 248, 0.16);
+}
+
+.tab-col-hdr.is-now {
+  border-color: var(--accent-gold);
+  background: var(--accent-gold-soft);
+  color: var(--accent-gold);
+}
+
+.tab-col-num-lbl {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  font-size: 10.5px;
+  font-weight: 800;
+  line-height: 1.2;
+}
+
+.tab-col-dur-pill {
+  display: block;
+  width: 100%;
+  padding: 2px 2px;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 800;
+  color: var(--text-primary);
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+  border-radius: 4px;
+  text-align: center;
+  transition: border-color var(--transition), background var(--transition), color var(--transition);
+}
+
+.tab-col-hdr:hover .tab-col-dur-pill {
+  border-color: rgba(245, 158, 11, 0.45);
+  color: var(--accent-gold);
+}
+
+.tab-col-dur-pill.is-custom {
+  border-color: rgba(56, 189, 248, 0.55);
+  color: var(--accent-blue);
+  background: rgba(56, 189, 248, 0.12);
+}
+
+.tab-col-hdr.is-recording {
+  border-color: var(--accent-red);
+  background: rgba(239, 68, 68, 0.16);
+}
+
+.tab-col-dur-pill.is-recording {
+  border-color: var(--accent-red);
+  background: var(--accent-red);
+  color: #ffffff;
+}
+
+.tab-pm-tag { font-size: 8.5px; font-weight: 900; color: #ea580c; line-height: 1; }
+
+.tab-cell-input {
+  width: 62px;
+  height: 32px;
+  padding: 0 2px;
+  text-align: center;
+  border-radius: 6px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 700;
+  outline: none;
+  transition: border-color var(--transition), background var(--transition), color var(--transition);
+}
+
+.tab-cell-input::placeholder {
+  color: var(--text-muted);
+  opacity: 0.6;
+}
+
+.tab-cell-input:hover {
+  border-color: var(--border-strong);
+  background: var(--bg-elevated);
+}
+
+.tab-cell-input.has-note {
+  background: var(--bg-elevated);
+  border-color: var(--border-strong);
+  font-weight: 800;
+}
+
+.tab-cell-input.is-pm {
+  color: #ea580c;
+  border-color: rgba(234, 88, 12, 0.45);
+}
+
+.tab-cell-input.in-range {
+  background: rgba(56, 189, 248, 0.10);
+  border-color: rgba(56, 189, 248, 0.42);
+}
+
+.tab-cell-input.selected,
+.tab-cell-input:focus {
+  border-color: var(--accent-gold);
+  box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.32);
+  color: var(--accent-gold);
+}
+
+.tab-cell-input.is-now {
+  background: var(--accent-gold);
+  border-color: var(--accent-gold);
+  color: #090d16;
+}
+
+.tab-inspector-box {
+  margin-top: 10px;
+  padding: 12px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-card);
+  border: 1px solid var(--border-subtle);
+}
+
+.tab-insp-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-end;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.tab-ascii-section {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.tab-ascii-editor {
+  width: 100%;
+  resize: vertical;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  line-height: 1.48;
+  white-space: pre;
+  overflow-x: auto;
+  outline: none;
+  transition: border-color var(--transition);
+}
+
+.tab-ascii-editor:focus {
+  border-color: var(--accent-gold);
+}
+
+.pb-humanize-btn {
+  white-space: nowrap;
 }
 
 /* Responsive adjustments */

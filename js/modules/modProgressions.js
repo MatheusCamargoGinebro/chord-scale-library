@@ -18,7 +18,7 @@ import { renderCircleOfFifths } from '../ui/circleOfFifths.js';
 import { ExportTools } from '../ui/exportTools.js';
 import { icon } from '../ui/icons.js';
 import { renderPlaybackControlsHTML, bindPlaybackControls, highlightStrumStep } from '../ui/playbackBar.js';
-import { renderChordCadenceEditorHTML, renderStrumStripHTML, renderStageCadenceBoxHTML, cycleStroke } from '../ui/strummingEditor.js';
+import { renderChordCadenceEditorHTML, renderStrumStripHTML, renderStageCadenceBoxHTML, cycleStroke, resizeCadenceSteps } from '../ui/strummingEditor.js';
 
 export const ModProgressions = {
   id: 'progressions',
@@ -346,6 +346,10 @@ export const ModProgressions = {
                 <div class="pchord-head">
                   <span class="roman-badge">${ch.roman}</span>
                   <strong>${cName}</strong>
+                  ${(() => {
+                    const stLen = this.getStepsForChord(idx).length;
+                    return stLen !== 8 ? `<span class="badge badge-gold" title="${stLen} batidas">${stLen / 2}t</span>` : '';
+                  })()}
                   <button class="btn btn-ghost btn-icon-xs open-prog-chord" data-r="${cRoot}" data-ct="${ch.type}" title="Abrir na Biblioteca">${icon('arrowRight', 12)}</button>
                 </div>
 
@@ -646,9 +650,20 @@ export const ModProgressions = {
           });
         });
 
+        editor.querySelectorAll('.ce-steps-adj').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const delta = Number(btn.dataset.delta);
+            const cur = this.getStepsForChord(editingIdx);
+            this.state.momentaryChordSteps[editingIdx] = resizeCadenceSteps(cur, cur.length + delta);
+            this.refreshAndKeepPlaying(container, app);
+          });
+        });
+
         editor.querySelector('.ce-preset-sel')?.addEventListener('change', (e) => {
           if (!e.target.value) return;
-          this.state.momentaryChordSteps[editingIdx] = getPresetSteps(e.target.value);
+          const curLen = this.getStepsForChord(editingIdx).length;
+          const preset = getPresetSteps(e.target.value);
+          this.state.momentaryChordSteps[editingIdx] = curLen !== 8 ? resizeCadenceSteps(preset, curLen) : preset;
           this.refreshAndKeepPlaying(container, app);
         });
 

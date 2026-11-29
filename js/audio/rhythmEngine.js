@@ -230,7 +230,9 @@ class RhythmEngineClass {
     const secPerTick = ((60 / this.bpm) * rhythm.beatUnit) / rhythm.sub;
 
     while (this.nextMetroTime < ctx.currentTime + lookahead) {
-      this.scheduleMetroTick(this.metroTick, rhythm, this.nextMetroTime);
+      const hSec = AudioEngine.humanize ? (AudioEngine.getHumanizeDelayMs(secPerTick * 1000) / 1000) : 0;
+      const fireTime = Math.max(ctx.currentTime + 0.004, this.nextMetroTime + hSec);
+      this.scheduleMetroTick(this.metroTick, rhythm, fireTime);
       this.nextMetroTime += secPerTick;
       this.metroTick = (this.metroTick + 1) % totalTicks;
     }
@@ -262,8 +264,10 @@ class RhythmEngineClass {
     const ctx = AudioEngine.ensureContext();
     const lookahead = 0.1;
     while (this.nextDrumTime < ctx.currentTime + lookahead) {
-      this.scheduleDrumStep(this.currentStep, this.nextDrumTime);
       const secondsPer16th = (60 / this.bpm) / 4;
+      const hSec = AudioEngine.humanize ? (AudioEngine.getHumanizeDelayMs(secondsPer16th * 1000) / 1000) : 0;
+      const fireTime = Math.max(ctx.currentTime + 0.004, this.nextDrumTime + hSec);
+      this.scheduleDrumStep(this.currentStep, fireTime);
       this.nextDrumTime += secondsPer16th;
       this.currentStep = (this.currentStep + 1) % 16;
     }

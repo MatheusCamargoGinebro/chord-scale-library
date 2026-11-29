@@ -23,6 +23,7 @@ import { RhythmEngine, DRUM_PRESETS } from '../audio/rhythmEngine.js';
 import { renderFretboard } from '../ui/fretboard.js';
 import { renderVerticalChordSVG } from '../ui/chordDiagram.js';
 import { icon } from '../ui/icons.js';
+import { syncAllHumanizeButtons } from '../ui/playbackBar.js';
 
 export const ModJam = {
   id: 'jam',
@@ -109,6 +110,7 @@ export const ModJam = {
           const reps = Math.max(1, Math.min(16, Number(sec.repeats) || 1));
           for (let r = 0; r < reps; r++) {
             sec.chords.forEach((ch) => {
+              if (!ch || ch.kind === 'tab') return;
               const pool = ChordEngine.getVoicings(ch.rootPc, ch.type, tuning);
               const voicing = pool[ch.shapeIdx || 0] || pool[0] || null;
               items.push({
@@ -465,7 +467,8 @@ export const ModJam = {
 
         // 16 sixteenth-note ticks per bar driving Drums + Bass + Chords + Beat Pulse in tight sync!
         for (let s16 = 0; s16 < 16; s16++) {
-          const tickDelay = chordOffset + s16 * sixteenthMs;
+          const humanOff = AudioEngine.getHumanizeDelayMs(sixteenthMs);
+          const tickDelay = Math.max(0, chordOffset + s16 * sixteenthMs + humanOff);
           this.state.timers.push(setTimeout(() => {
             if (token !== this.state.sessionToken) return;
 
@@ -588,6 +591,7 @@ export const ModJam = {
             <button id="jam-tog-drums" class="btn ${this.state.drumsOn ? 'btn-gold-active' : 'btn-ghost'} btn-xs">${icon('drum', 13)} Bateria</button>
             <button id="jam-tog-countin" class="btn ${this.state.countIn ? 'btn-secondary' : 'btn-ghost'} btn-xs">${icon('metronome', 13)} Contagem 1-4</button>
             <button id="jam-tog-speed" class="btn ${this.state.speedTrainer ? 'btn-accent-active' : 'btn-ghost'} btn-xs">${icon('arpeggios', 13)} Speed Trainer</button>
+            <button id="jam-tog-humanize" class="btn ${AudioEngine.humanize ? 'btn-gold-active' : 'btn-ghost'} btn-xs" title="Micro-variações orgânicas de tempo para soar humano">${icon('activity', 13)} Humanizar</button>
           </div>
         </div>
 
@@ -909,6 +913,12 @@ export const ModJam = {
     container.querySelector('#jam-tog-drums')?.addEventListener('click', () => { this.state.drumsOn = !this.state.drumsOn; this.render(container, app); });
     container.querySelector('#jam-tog-countin')?.addEventListener('click', () => { this.state.countIn = !this.state.countIn; this.render(container, app); });
     container.querySelector('#jam-tog-speed')?.addEventListener('click', () => { this.state.speedTrainer = !this.state.speedTrainer; this.render(container, app); });
+    container.querySelector('#jam-tog-humanize')?.addEventListener('click', () => {
+      const on = AudioEngine.toggleHumanize();
+      Storage.savePrefs({ humanize: on });
+      syncAllHumanizeButtons();
+      app.toast(on ? 'Humanização de BPM ativada.' : 'Humanização de BPM desativada.');
+    });
 
     // BPM / Cadence / Drums
     const syncBpmInputs = (val) => {

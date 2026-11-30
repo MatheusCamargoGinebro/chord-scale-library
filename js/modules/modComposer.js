@@ -389,12 +389,17 @@ export const ModComposer = {
     let bendSemitones = null;
     if (note.tech === 'b' && Number.isFinite(Number(note.bendTo))) bendSemitones = Math.max(0.5, Number(note.bendTo) - fretNum);
     else if (note.tech === 'r' && Number.isFinite(Number(note.bendFrom))) bendSemitones = Math.max(0.5, Number(note.bendFrom) - fretNum);
+    const slideSemitones = Number.isFinite(Number(note.slideFrom)) ? Math.abs(fretNum - Number(note.slideFrom)) : null;
+    const trillSemitones = Number.isFinite(Number(note.trillTo)) ? Math.max(1, Math.abs(Number(note.trillTo) - fretNum)) : 2;
     AudioEngine.playNote(openMidi + fretNum, 0.75, 0, 0.85, {
       palmMute: note.tech === 'pm',
       legato: note.tech === 'h' || note.tech === 'p' || note.tech === 't' || note.tech === 'r',
       tech: note.tech || '',
       bendSemitones,
-      vib: Boolean(note.vib),
+      slideSemitones,
+      exitSlide: note.exitSlide || '',
+      vib: note.vib || 0,
+      trillSemitones,
     });
   },
 
@@ -1263,7 +1268,7 @@ export const ModComposer = {
         });
 
         editor.querySelector('.te-add-col')?.addEventListener('click', () => {
-          if (tab.cols.length >= 128) return app.toast('Limite de 128 passos por bloco de tablatura.');
+          if (tab.cols.length >= 512) return app.toast('Limite de 512 passos por bloco de tablatura.');
           const { col } = getSel();
           const curDur = tab.cols[col]?.dur || 0.5;
           tab.cols.splice(col + 1, 0, { dur: curDur, notes: {} });
@@ -1273,7 +1278,7 @@ export const ModComposer = {
         });
 
         editor.querySelector('.te-dup-col')?.addEventListener('click', () => {
-          if (tab.cols.length >= 128) return app.toast('Limite de 128 passos por bloco de tablatura.');
+          if (tab.cols.length >= 512) return app.toast('Limite de 512 passos por bloco de tablatura.');
           const { col } = getSel();
           const clone = JSON.parse(JSON.stringify(tab.cols[col]));
           tab.cols.splice(col + 1, 0, clone);
@@ -1502,8 +1507,8 @@ export const ModComposer = {
           const rClip = this.state.tabRangeClipboard;
           if (!rClip || !rClip.cols.length) return;
           const { col } = getSel();
-          const available = Math.max(0, 128 - tab.cols.length);
-          if (available <= 0) return app.toast('Limite de 128 passos atingido nesta tab.');
+          const available = Math.max(0, 512 - tab.cols.length);
+          if (available <= 0) return app.toast('Limite de 512 passos atingido nesta tab.');
           const toInsert = JSON.parse(JSON.stringify(rClip.cols.slice(0, available)));
           tab.cols.splice(col + 1, 0, ...toInsert);
           this.state.tabRangeStart = col + 2;
@@ -1579,7 +1584,13 @@ export const ModComposer = {
             const { str, col } = getSel();
             const note = tab.cols[col]?.notes?.[str];
             if (!note) return;
-            note.tech = btn.dataset.tech;
+            const nextTech = btn.dataset.tech;
+            note.tech = nextTech;
+            note.vib = nextTech === '~~' ? 2 : (nextTech === '~' ? 1 : 0);
+            note.exitSlide = nextTech === 'su' ? 'up' : (nextTech === '\\' ? 'down' : '');
+            if (nextTech !== 'b') delete note.bendTo;
+            if (nextTech !== 'r') delete note.bendFrom;
+            if (nextTech !== 'tr') delete note.trillTo;
             this.previewTabNote(tuning, str, note);
             this.save();
             this.render(container, app);

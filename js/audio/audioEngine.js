@@ -603,7 +603,17 @@ class GuitarAudioEngine {
    * Plays a single note using the active tone preset (Physical Modeling OR Digital Synth).
    * Supports guitar tab articulations: '' | 'h' | 'p' | 't' | 'pm' | '/' | '\\' | 'b' | '~'.
    */
-  playNote(midi, duration = 1.8, delaySec = 0, velocity = 0.82, { palmMute = false, legato = false, absTime = null, tech = '', bendSemitones = null, vib = false } = {}) {
+  playNote(midi, duration = 1.8, delaySec = 0, velocity = 0.82, {
+    palmMute = false,
+    legato = false,
+    absTime = null,
+    tech = '',
+    bendSemitones = null,
+    slideSemitones = null,
+    exitSlide = '',
+    vib = 0,
+    trillSemitones = 2,
+  } = {}) {
     if (this.muted || midi === null || midi === undefined) return;
     const ctx = this.ensureContext();
     const preset = getTonePreset(this.tone);
@@ -615,44 +625,74 @@ class GuitarAudioEngine {
       ? Math.max(ctx.currentTime + 0.004, absTime + delaySec)
       : ctx.currentTime + SCHEDULE_LOOKAHEAD_SEC + Math.max(0, delaySec);
 
-    const shiftedMidi = midi + (preset.octaveShift || 0);
-    const effPalmMute = palmMute || tech === 'pm';
-    const effLegato = legato || tech === 'h' || tech === 'p' || tech === 't' || tech === 'r';
-    const effVelocity = this.getHumanizeVelocity(tech === 't' ? Math.min(1.0, velocity * 1.08) : velocity);
+    // Pitch shifts for harmonics (Natural Harmonic: crystal octave chime; Pinch Harmonic: +12/+19 scream)
+    let harmonicShift = 0;
+    if (tech === 'nh') harmonicShift = 12;
+    else if (tech === 'ph') harmonicShift = 19;
+
+    const shiftedMidi = midi + (preset.octaveShift || 0) + harmonicShift;
+    const effPalmMute = palmMute || tech === 'pm' || tech === 'g';
+    const effLegato = legato || tech === 'h' || tech === 'p' || tech === 't' || tech === 'r' || tech === 'nh';
+    const effVib = vib === true ? 1 : (Number(vib) || (tech === '~~' ? 2 : (tech === '~' || tech === 'ph' ? 1 : 0)));
+    const effExit = exitSlide || (tech === 'su' ? 'up' : (tech === '\\' ? 'down' : ''));
+
+    let baseVel = velocity;
+    if (tech === 't') baseVel = Math.min(1.0, velocity * 1.08);
+    else if (tech === 'g') baseVel = velocity * 0.42;
+    else if (tech === 'nh') baseVel = velocity * 0.78;
+    const effVelocity = this.getHumanizeVelocity(baseVel);
+
+    const artOpts = {
+      palmMute: effPalmMute,
+      legato: effLegato,
+      tech,
+      bendSemitones,
+      slideSemitones,
+      exitSlide: effExit,
+      vib: effVib,
+      trillSemitones,
+    };
 
     if (preset.engine === 'ks' || preset.engine === 'ks12') {
-      this.playPhysicalPluck(ctx, preset, shiftedMidi, duration, now, effVelocity, { palmMute: effPalmMute, legato: effLegato, tech, bendSemitones, vib });
+      this.playPhysicalPluck(ctx, preset, shiftedMidi, duration, now, effVelocity, artOpts);
       if (preset.engine === 'ks12') {
         const pairMidi = shiftedMidi < 57 ? shiftedMidi + 12 : shiftedMidi;
         this.playPhysicalPluck(ctx, preset, pairMidi, duration * 0.92, now + 0.007, effVelocity * 0.52, {
-          palmMute: effPalmMute,
-          legato: effLegato,
+          ...artOpts,
           detuneCents: shiftedMidi < 57 ? 4 : 9,
-          tech,
-          bendSemitones,
-          vib,
         });
       }
       return;
     }
 
-    this.playDigitalSynth(ctx, preset, shiftedMidi, duration, now, effVelocity, { palmMute: effPalmMute, legato: effLegato, tech, bendSemitones, vib });
+    this.playDigitalSynth(ctx, preset, shiftedMidi, duration, now, effVelocity, artOpts);
   }
 
   /**
-   * Applies pitch/modulation articulations (hammer-on, pull-off, tap, slide in/out,
-   * exact semitone bend 9(11)/7(8), pre-bend release (11)9, and vibrato ~).
+   * Applies pitch/modulation articulations to a Web Audio detune AudioParam:
+   * - Hammer-on (h), Pull-off (p), Tapping (t)
+   * - Slide Up In (/), Slide Down In (sd), Slide Up Out (su / exitSlide='up'), Slide Down Out (\ / exitSlide='down')
+   * - Exact Semitone Bend (b), Pre-Bend Release (r)
+   * - Normal Vibrato (~, vib=1) & Wide Vibrato (~~, vib=2) — composable with entry slides AND exit slides (e.g. 10~~\, /17~~)!
+   * - Trill (tr)
    */
-  applyArticulationToDetune(ctx, detuneParam, baseCents, tech, now, dur, sources, extras, { bendSemitones = null, vib = false } = {}) {
-    const attachVibrato = (delaySec = 0.07) => {
+  applyArticulationToDetune(ctx, detuneParam, baseCents, tech, now, dur, sources, extras, {
+    bendSemitones = null,
+    slideSemitones = null,
+    exitSlide = '',
+    vib = 0,
+    trillSemitones = 2,
+  } = {}) {
+    const attachVibrato = (delaySec = 0.06, level = 1) => {
       const vibOsc = ctx.createOscillator();
       vibOsc.type = 'sine';
-      vibOsc.frequency.value = 5.6;
+      vibOsc.frequency.value = level >= 2 ? 6.1 : 5.5;
       const vibG = ctx.createGain();
+      const depth = level >= 2 ? 36 : 21;
       const rampStart = now + Math.min(delaySec, dur * 0.35);
       vibG.gain.setValueAtTime(0, now);
       vibG.gain.setValueAtTime(0, rampStart);
-      vibG.gain.linearRampToValueAtTime(22, Math.min(now + dur, rampStart + 0.08));
+      vibG.gain.linearRampToValueAtTime(depth, Math.min(now + dur, rampStart + 0.08));
       vibOsc.connect(vibG);
       vibG.connect(detuneParam);
       vibOsc.start(now);
@@ -661,59 +701,92 @@ class GuitarAudioEngine {
       extras.push(vibG);
     };
 
-    if ((!tech || tech === 'pm') && !vib) {
-      detuneParam.setValueAtTime(baseCents, now);
-      return;
-    }
+    // 1. Entry / Body Pitch Contour
+    let endCents = baseCents;
+    let bodyDoneSec = 0.02;
+
     if (tech === 'h') {
       detuneParam.setValueAtTime(baseCents - 150, now);
-      detuneParam.linearRampToValueAtTime(baseCents, now + Math.min(0.032, dur * 0.3));
+      bodyDoneSec = Math.min(0.032, dur * 0.3);
+      detuneParam.linearRampToValueAtTime(baseCents, now + bodyDoneSec);
     } else if (tech === 'p') {
       detuneParam.setValueAtTime(baseCents + 150, now);
-      detuneParam.linearRampToValueAtTime(baseCents, now + Math.min(0.032, dur * 0.3));
+      bodyDoneSec = Math.min(0.032, dur * 0.3);
+      detuneParam.linearRampToValueAtTime(baseCents, now + bodyDoneSec);
     } else if (tech === 't') {
       detuneParam.setValueAtTime(baseCents + 35, now);
-      detuneParam.linearRampToValueAtTime(baseCents, now + 0.016);
+      bodyDoneSec = 0.016;
+      detuneParam.linearRampToValueAtTime(baseCents, now + bodyDoneSec);
     } else if (tech === '/') {
-      detuneParam.setValueAtTime(baseCents - 300, now);
-      detuneParam.linearRampToValueAtTime(baseCents, now + Math.min(0.095, dur * 0.45));
-    } else if (tech === '\\') {
-      const slideStart = now + Math.min(dur * 0.52, Math.max(0.06, dur - 0.16));
-      detuneParam.setValueAtTime(baseCents, now);
-      detuneParam.setValueAtTime(baseCents, slideStart);
-      detuneParam.linearRampToValueAtTime(baseCents - 400, now + dur);
+      // Slide UP into target fret (exact delta if slideFrom known, else 3 semitones)
+      const deltaCents = Number.isFinite(slideSemitones) ? Math.max(100, Math.min(1200, Math.abs(slideSemitones) * 100)) : 300;
+      detuneParam.setValueAtTime(baseCents - deltaCents, now);
+      bodyDoneSec = Math.min(0.09, dur * 0.38);
+      detuneParam.linearRampToValueAtTime(baseCents, now + bodyDoneSec);
+    } else if (tech === 'sd') {
+      // Slide DOWN into target fret (exact delta if slideFrom known, else 3 semitones)
+      const deltaCents = Number.isFinite(slideSemitones) ? Math.max(100, Math.min(1200, Math.abs(slideSemitones) * 100)) : 300;
+      detuneParam.setValueAtTime(baseCents + deltaCents, now);
+      bodyDoneSec = Math.min(0.09, dur * 0.38);
+      detuneParam.linearRampToValueAtTime(baseCents, now + bodyDoneSec);
     } else if (tech === 'b') {
       const centsDelta = Number.isFinite(bendSemitones) ? Math.max(50, Math.min(500, bendSemitones * 100)) : 200;
-      const bendPeak = now + Math.min(0.15, dur * 0.46);
+      bodyDoneSec = Math.min(0.15, dur * 0.45);
       detuneParam.setValueAtTime(baseCents, now);
-      detuneParam.linearRampToValueAtTime(baseCents + centsDelta, bendPeak);
-      if (vib) attachVibrato(Math.min(0.16, dur * 0.48));
-      return;
+      detuneParam.linearRampToValueAtTime(baseCents + centsDelta, now + bodyDoneSec);
+      endCents = baseCents + centsDelta;
     } else if (tech === 'r') {
-      // Pre-bend release: starts bent UP by bendSemitones and smoothly releases down to base fret
       const centsDelta = Number.isFinite(bendSemitones) ? Math.max(50, Math.min(500, bendSemitones * 100)) : 200;
-      const relEnd = now + Math.min(0.16, dur * 0.55);
+      bodyDoneSec = Math.min(0.16, dur * 0.5);
       detuneParam.setValueAtTime(baseCents + centsDelta, now);
-      detuneParam.linearRampToValueAtTime(baseCents, relEnd);
-      if (vib) attachVibrato(Math.min(0.17, dur * 0.56));
-      return;
-    } else if (tech === '~') {
+      detuneParam.linearRampToValueAtTime(baseCents, now + bodyDoneSec);
+    } else if (tech === 'tr') {
+      // Fast trill oscillation between baseCents and baseCents + trillSemitones*100
+      const stepCents = Math.max(100, Math.min(500, Math.abs(trillSemitones || 2) * 100));
+      const stepSec = 0.055;
+      let t = now;
+      let up = false;
       detuneParam.setValueAtTime(baseCents, now);
-      attachVibrato(0.06);
+      while (t < now + dur - 0.03) {
+        t += stepSec;
+        up = !up;
+        detuneParam.setValueAtTime(up ? baseCents + stepCents : baseCents, Math.min(now + dur, t));
+      }
       return;
     } else {
       detuneParam.setValueAtTime(baseCents, now);
     }
 
-    if (vib) attachVibrato(0.07);
+    // 2. Composable Exit Slide Out (e.g., 10~~\, 15/17\, 8/--, 13\-)
+    if (exitSlide === 'down' || exitSlide === 'up') {
+      const slideStartSec = Math.max(bodyDoneSec + 0.03, Math.min(dur * 0.58, Math.max(0.06, dur - 0.16)));
+      const slideEndSec = Math.max(slideStartSec + 0.04, dur);
+      const slideDelta = exitSlide === 'up' ? 400 : -400;
+      detuneParam.setValueAtTime(endCents, now + slideStartSec);
+      detuneParam.linearRampToValueAtTime(endCents + slideDelta, now + slideEndSec);
+    }
+
+    // 3. Composable Vibrato (~ or ~~)
+    if (vib >= 1) {
+      attachVibrato(Math.max(0.05, bodyDoneSec + 0.02), vib);
+    }
   }
 
-  playPhysicalPluck(ctx, preset, midi, duration, now, velocity, { palmMute = false, legato = false, detuneCents = 0, tech = '', bendSemitones = null, vib = false } = {}) {
+  playPhysicalPluck(ctx, preset, midi, duration, now, velocity, {
+    palmMute = false,
+    legato = false,
+    detuneCents = 0,
+    tech = '',
+    bendSemitones = null,
+    slideSemitones = null,
+    exitSlide = '',
+    vib = 0,
+    trillSemitones = 2,
+  } = {}) {
     const { buffer, playbackRate } = this.getCachedKSBuffer(ctx, preset, midi, palmMute, legato);
     const src = ctx.createBufferSource();
     src.buffer = buffer;
 
-    // Exact pitch via playbackRate + subtle humanization detune + guitar tab articulation
     const humanDetune = (Math.random() - 0.5) * 2.0 + detuneCents;
     src.playbackRate.setValueAtTime(playbackRate, now);
 
@@ -733,7 +806,13 @@ class GuitarAudioEngine {
     const sources = [src];
     const extras = [];
 
-    this.applyArticulationToDetune(ctx, src.detune, humanDetune, tech, now, actualDur, sources, extras, { bendSemitones, vib });
+    this.applyArticulationToDetune(ctx, src.detune, humanDetune, tech, now, actualDur, sources, extras, {
+      bendSemitones,
+      slideSemitones,
+      exitSlide,
+      vib,
+      trillSemitones,
+    });
 
     // Lightweight Chorus doubling voice (no extra filters — shares toneBusInput!)
     if (preset.chorus) {
@@ -768,7 +847,16 @@ class GuitarAudioEngine {
    * Rich Digital Synthesizer Engines (Rhodes FM, Analog Pad, EDM Pluck, DX7 Bell, Organ B3, Lo-Fi, Chiptune).
    * All routed cleanly through shared synthBusInput with automatic onended cleanup & polyphony capping.
    */
-  playDigitalSynth(ctx, preset, midi, duration, now, velocity, { palmMute = false, legato = false, tech = '', bendSemitones = null, vib = false } = {}) {
+  playDigitalSynth(ctx, preset, midi, duration, now, velocity, {
+    palmMute = false,
+    legato = false,
+    tech = '',
+    bendSemitones = null,
+    slideSemitones = null,
+    exitSlide = '',
+    vib = 0,
+    trillSemitones = 2,
+  } = {}) {
     const freq = Theory.midiToFreq(midi);
     const dur = Math.max(0.18, palmMute ? Math.min(duration, 0.26) : Math.max(0.45, Math.min(duration, 2.2)));
     const env = ctx.createGain();
@@ -778,8 +866,14 @@ class GuitarAudioEngine {
     const cleanupNodes = [env];
 
     const finalize = (primaryOsc, stopAt) => {
-      if (((tech && tech !== 'pm') || vib) && primaryOsc.detune) {
-        this.applyArticulationToDetune(ctx, primaryOsc.detune, 0, tech, now, dur, sources, cleanupNodes, { bendSemitones, vib });
+      if (((tech && tech !== 'pm' && tech !== 'g') || vib || exitSlide) && primaryOsc.detune) {
+        this.applyArticulationToDetune(ctx, primaryOsc.detune, 0, tech, now, dur, sources, cleanupNodes, {
+          bendSemitones,
+          slideSemitones,
+          exitSlide,
+          vib,
+          trillSemitones,
+        });
       }
       const voice = { env, sources, released: false };
       this.registerVoice(voice);
@@ -1127,7 +1221,7 @@ class GuitarAudioEngine {
           const baseTime = ctx.currentTime + SCHEDULE_LOOKAHEAD_SEC;
           entries.forEach((entry, idx) => {
             const noteObj = typeof entry.val === 'object' ? entry.val : { fret: entry.val, tech: '' };
-            const { fret, tech = '', bendTo, bendFrom, vib = false } = noteObj;
+            const { fret, tech = '', bendTo, bendFrom, slideFrom, exitSlide = '', vib = 0, trillTo } = noteObj;
             if (fret === 'x' || fret === 'X') {
               this.playPercussiveMute();
               return;
@@ -1141,12 +1235,17 @@ class GuitarAudioEngine {
             let bendSemitones = null;
             if (tech === 'b' && Number.isFinite(Number(bendTo))) bendSemitones = Math.max(0.5, Number(bendTo) - fretNum);
             else if (tech === 'r' && Number.isFinite(Number(bendFrom))) bendSemitones = Math.max(0.5, Number(bendFrom) - fretNum);
+            const slideSemitones = Number.isFinite(Number(slideFrom)) ? Math.abs(fretNum - Number(slideFrom)) : null;
+            const trillSemitones = Number.isFinite(Number(trillTo)) ? Math.max(1, Math.abs(Number(trillTo) - fretNum)) : 2;
             this.playNote(midi, Math.max(0.22, colSec * 1.15), spreadSec, 0.86, {
               palmMute: tech === 'pm',
               legato: tech === 'h' || tech === 'p' || tech === 't' || tech === 'r',
               tech,
               bendSemitones,
+              slideSemitones,
+              exitSlide,
               vib,
+              trillSemitones,
               absTime: baseTime,
             });
           });

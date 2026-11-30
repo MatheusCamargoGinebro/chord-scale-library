@@ -24,11 +24,18 @@ export const TAB_TECHNIQUES = [
   { id: 'p', short: 'p', label: 'Pull-Off (p)' },
   { id: 't', short: 't', label: 'Tapping (t)' },
   { id: 'pm', short: 'PM', label: 'Palm Mute (PM)' },
-  { id: '/', short: '/', label: 'Slide In (/)' },
-  { id: '\\', short: '\\', label: 'Slide Out (\\)' },
+  { id: '/', short: '/', label: 'Slide Up In (/)' },
+  { id: 'sd', short: '\\n', label: 'Slide Down In (\\n)' },
+  { id: 'su', short: 'n/', label: 'Slide Up Out (n/)' },
+  { id: '\\', short: 'n\\', label: 'Slide Down Out (n\\)' },
   { id: 'b', short: 'b', label: 'Bend (b)' },
   { id: 'r', short: 'r', label: 'Release (r)' },
   { id: '~', short: '~', label: 'Vibrato (~)' },
+  { id: '~~', short: '~~', label: 'Vibrato Largo (~~)' },
+  { id: 'nh', short: '<>', label: 'Harmônico (<n>)' },
+  { id: 'ph', short: 'AH', label: 'Pinch Harm. ([n])' },
+  { id: 'g', short: '(n)', label: 'Ghost Note ((n))' },
+  { id: 'tr', short: 'tr', label: 'Trill (tr)' },
 ];
 
 export const TAB_DURATIONS = [
@@ -176,90 +183,145 @@ export function cycleTabDuration(currentDur) {
 
 /**
  * Formats a single note object into standard guitar tab notation:
- * e.g. "3", "h7", "p5", "t12", "/7", "7\\", "7b", "9(11)", "10(12)~", "(11)9", "7~", "x".
+ * supports h, p, t, PM, /n, \n, n/, n\, 9(11), (11)9, ~, ~~, 10~~\, /17~~, /17\, <12>, [7], (7), 7tr9, x.
  */
 export function formatTabCellToken(note) {
   if (!note) return '';
   const f = String(note.fret);
   const t = note.tech || '';
   if (f === 'x' || f === 'X') return 'x';
+
+  const vibStr = note.vib === 2 || t === '~~' ? '~~' : (note.vib === 1 || t === '~' ? '~' : '');
+  const exitStr = note.exitSlide === 'up' || t === 'su'
+    ? '/'
+    : (note.exitSlide === 'down' || t === '\\' ? '\\' : '');
+
+  if (t === 'nh') return `<${f}>${vibStr}${exitStr}`;
+  if (t === 'ph') return `[${f}]${vibStr}${exitStr}`;
+  if (t === 'g') return `(${f})`;
+  if (t === 'tr') return `${f}tr${Number.isFinite(Number(note.trillTo)) ? note.trillTo : Number(f) + 2}`;
   if (t === 'b' && Number.isFinite(Number(note.bendTo))) {
-    return `${f}(${note.bendTo})${note.vib ? '~' : ''}`;
+    return `${f}(${note.bendTo})${vibStr}${exitStr}`;
   }
   if (t === 'r' && Number.isFinite(Number(note.bendFrom))) {
-    return `(${note.bendFrom})${f}${note.vib ? '~' : ''}`;
+    return `(${note.bendFrom})${f}${vibStr}${exitStr}`;
   }
-  if (t === 'h') return `h${f}`;
-  if (t === 'p') return `p${f}`;
-  if (t === 't') return `t${f}`;
-  if (t === '/') return `/${f}`;
-  if (t === '\\') return `${f}\\`;
-  if (t === 'b') return `${f}b${note.vib ? '~' : ''}`;
-  if (t === 'r') return `r${f}`;
-  if (t === '~') return `${f}~`;
-  return f;
+  if (t === 'h') return `h${f}${vibStr}${exitStr}`;
+  if (t === 'p') return `p${f}${vibStr}${exitStr}`;
+  if (t === 't') return `t${f}${vibStr}${exitStr}`;
+  if (t === '/') return `/${f}${vibStr}${exitStr}`;
+  if (t === 'sd') return `\\${f}${vibStr}${exitStr}`;
+  if (t === 'b') return `${f}b${vibStr}${exitStr}`;
+  if (t === 'r') return `r${f}${vibStr}${exitStr}`;
+  return `${f}${vibStr}${exitStr}`;
 }
 
 /**
  * Parses direct cell input typed by the user:
- * supports "5", "12", "x", "h7", "p5", "t12", "/9", "7\\", "7b", "7~", "9(11)", "10(12)~", "(11)9", "9b11", "11r9", "".
+ * supports 0-24, x, h7, p5, t12, /17~~, \5, 13\, 10/, 10~~\, 9(11), 10(12)~, (11)9, 9b11, 11r9, <12>, [7], (7), 7tr9.
  */
 export function parseDirectCellInput(rawStr, existingTech = '') {
   const s = (rawStr || '').trim();
   if (!s || s === '-' || s === '—') return null;
   if (s.toLowerCase() === 'x') return { fret: 'x', tech: '' };
 
-  // Bend with target fret: "9(11)", "10(12)~", "9b11", "9b11~"
-  const bendPar = s.match(/^(\d{1,2})\((\d{1,2})\)(~?)$/);
+  const parseTrailing = (tail = '') => {
+    let vib = 0;
+    let exitSlide = '';
+    if (tail.includes('~~')) vib = 2;
+    else if (tail.includes('~')) vib = 1;
+    if (tail.includes('/')) exitSlide = 'up';
+    else if (tail.includes('\\')) exitSlide = 'down';
+    return { vib, exitSlide };
+  };
+
+  // Natural harmonic: <12>, <7>~
+  const nh = s.match(/^<(\d{1,2})>(~{0,2}[\/\\]?)$/);
+  if (nh) {
+    const tr = parseTrailing(nh[2]);
+    return { fret: Math.min(24, Number(nh[1])), tech: 'nh', ...tr };
+  }
+
+  // Pinch / Artificial harmonic: [7], [7]~~
+  const ph = s.match(/^\[(\d{1,2})\](~{0,2}[\/\\]?)$/);
+  if (ph) {
+    const tr = parseTrailing(ph[2]);
+    return { fret: Math.min(24, Number(ph[1])), tech: 'ph', ...tr };
+  }
+
+  // Trill: 7tr9
+  const trill = s.match(/^(\d{1,2})tr(\d{1,2})$/i);
+  if (trill) {
+    return { fret: Math.min(24, Number(trill[1])), tech: 'tr', trillTo: Math.min(24, Number(trill[2])) };
+  }
+
+  // Bend with target fret: 9(11), 10(12)~, 10(12)~~\, 9b11~
+  const bendPar = s.match(/^(\d{1,2})\((\d{1,2})\)(~{0,2}[\/\\]?)$/);
   if (bendPar) {
     const f = Math.min(24, Number(bendPar[1]));
     const to = Math.min(28, Number(bendPar[2]));
-    return { fret: f, tech: to < f ? 'r' : 'b', bendTo: to >= f ? to : undefined, bendFrom: to < f ? f : undefined, vib: Boolean(bendPar[3]) };
+    const tr = parseTrailing(bendPar[3]);
+    return { fret: f, tech: to < f ? 'r' : 'b', bendTo: to >= f ? to : undefined, bendFrom: to < f ? f : undefined, ...tr };
   }
-  const bendB = s.match(/^(\d{1,2})b(\d{1,2})(~?)$/i);
+  const bendB = s.match(/^(\d{1,2})[b^](\d{1,2})(~{0,2}[\/\\]?)$/i);
   if (bendB) {
-    return { fret: Math.min(24, Number(bendB[1])), tech: 'b', bendTo: Math.min(28, Number(bendB[2])), vib: Boolean(bendB[3]) };
+    const tr = parseTrailing(bendB[3]);
+    return { fret: Math.min(24, Number(bendB[1])), tech: 'b', bendTo: Math.min(28, Number(bendB[2])), ...tr };
   }
 
-  // Pre-bend & release: "(11)9", "(11)9~", "11r9"
-  const relPar = s.match(/^\((\d{1,2})\)(\d{1,2})(~?)$/);
+  // Pre-bend & release: (11)9, (11)9~, 11r9
+  const relPar = s.match(/^\((\d{1,2})\)(\d{1,2})(~{0,2}[\/\\]?)$/);
   if (relPar) {
-    return { fret: Math.min(24, Number(relPar[2])), tech: 'r', bendFrom: Math.min(28, Number(relPar[1])), vib: Boolean(relPar[3]) };
+    const tr = parseTrailing(relPar[3]);
+    return { fret: Math.min(24, Number(relPar[2])), tech: 'r', bendFrom: Math.min(28, Number(relPar[1])), ...tr };
   }
-  const relR = s.match(/^(\d{1,2})r(\d{1,2})(~?)$/i);
+  const relR = s.match(/^(\d{1,2})r(\d{1,2})(~{0,2}[\/\\]?)$/i);
   if (relR) {
-    return { fret: Math.min(24, Number(relR[2])), tech: 'r', bendFrom: Math.min(28, Number(relR[1])), vib: Boolean(relR[3]) };
+    const tr = parseTrailing(relR[3]);
+    return { fret: Math.min(24, Number(relR[2])), tech: 'r', bendFrom: Math.min(28, Number(relR[1])), ...tr };
   }
 
-  // Held bend target alone: "(12)"
-  const soloPar = s.match(/^\((\d{1,2})\)(~?)$/);
-  if (soloPar) {
-    return { fret: Math.min(24, Number(soloPar[1])), tech: soloPar[2] ? '~' : 'b', vib: Boolean(soloPar[2]) };
+  // Standalone ghost note: (7)
+  const ghost = s.match(/^\((\d{1,2})\)$/);
+  if (ghost) {
+    return { fret: Math.min(24, Number(ghost[1])), tech: 'g' };
   }
 
-  const pref = s.match(/^([hptr\/])(\d{1,2})(~?)$/i);
+  // Prefix techniques: h7, p5, t12, /17~~, \5, /17\, r9
+  const pref = s.match(/^([hptr\/\\])(\d{1,2})(~{0,2}[\/\\]?)$/i);
   if (pref) {
     const f = Math.min(24, Number(pref[2]));
-    return { fret: f, tech: pref[1].toLowerCase(), vib: Boolean(pref[3]) };
+    const tr = parseTrailing(pref[3]);
+    const tech = pref[1] === '\\' ? 'sd' : pref[1].toLowerCase();
+    return { fret: f, tech, ...tr };
   }
-  const suf = s.match(/^(\d{1,2})([\\b~])(~?)$/i);
+
+  // Trailing techniques on fret: 10~~\, 13\, 10/, 10~~, 9~, 7b
+  const suf = s.match(/^(\d{1,2})(b|~{1,2}[\/\\]?|[\/\\])$/i);
   if (suf) {
     const f = Math.min(24, Number(suf[1]));
-    return { fret: f, tech: suf[2].toLowerCase(), vib: suf[2] === '~' || Boolean(suf[3]) };
+    const tail = suf[2].toLowerCase();
+    if (tail === 'b') return { fret: f, tech: 'b' };
+    const tr = parseTrailing(tail);
+    let tech = '';
+    if (tr.vib === 2) tech = '~~';
+    else if (tr.vib === 1) tech = '~';
+    else if (tr.exitSlide === 'up') tech = 'su';
+    else if (tr.exitSlide === 'down') tech = '\\';
+    return { fret: f, tech, ...tr };
   }
+
   const numOnly = s.match(/^(\d{1,2})$/);
   if (numOnly) {
     const f = Math.min(24, Number(numOnly[1]));
     return { fret: f, tech: existingTech || '' };
   }
-  return undefined; // Ignore incomplete/partial characters while typing
+  return undefined;
 }
 
 /**
- * Generates standard monospaced ASCII tablature:
- * e |---3---|--5---|
- * B |---0---|------|
- * ...
+ * Generates standard monospaced ASCII tablature, automatically wrapping long tabs into
+ * clean 20-step stanzas so multi-solo tabs remain crisp and easy to read & copy.
  */
 export function formatTabAscii(tab, tuning) {
   const labels = getTabStringLabels(tuning);
@@ -268,69 +330,104 @@ export function formatTabAscii(tab, tuning) {
     return labels.map((lb) => `${lb.padEnd(2, ' ')}|-------|`).join('\n');
   }
 
-  const colWidths = cols.map((col) => {
-    let w = 3;
-    for (let s = 0; s < labels.length; s++) {
-      const tok = formatTabCellToken(col.notes?.[s]);
-      if (tok.length + 2 > w) w = tok.length + 2;
-    }
-    return w;
-  });
+  const CHUNK_SIZE = 20;
+  const stanzas = [];
 
-  const hasPm = cols.some((col) => Object.values(col.notes || {}).some((n) => n?.tech === 'pm'));
-  const lines = [];
-
-  if (hasPm) {
-    let pmRow = '   ';
-    cols.forEach((col, ci) => {
-      const w = colWidths[ci];
-      const isPm = Object.values(col.notes || {}).some((n) => n?.tech === 'pm');
-      pmRow += (isPm ? 'PM'.padEnd(w, ' ') : ' '.repeat(w));
-    });
-    lines.push(pmRow.trimEnd());
-  }
-
-  for (let s = 0; s < labels.length; s++) {
-    let row = `${labels[s].padEnd(2, ' ')}|`;
-    cols.forEach((col, ci) => {
-      const w = colWidths[ci];
-      const tok = formatTabCellToken(col.notes?.[s]);
-      if (!tok) {
-        row += '-'.repeat(w);
-      } else {
-        const padLeft = Math.floor((w - tok.length) / 2);
-        const padRight = w - tok.length - padLeft;
-        row += '-'.repeat(padLeft) + tok + '-'.repeat(padRight);
+  for (let start = 0; start < cols.length; start += CHUNK_SIZE) {
+    const chunk = cols.slice(start, start + CHUNK_SIZE);
+    const colWidths = chunk.map((col) => {
+      let w = 3;
+      for (let s = 0; s < labels.length; s++) {
+        const tok = formatTabCellToken(col.notes?.[s]);
+        if (tok.length + 2 > w) w = tok.length + 2;
       }
+      return w;
     });
-    row += '|';
-    lines.push(row);
+
+    const hasPm = chunk.some((col) => Object.values(col.notes || {}).some((n) => n?.tech === 'pm'));
+    const lines = [];
+
+    if (hasPm) {
+      let pmRow = '   ';
+      chunk.forEach((col, ci) => {
+        const w = colWidths[ci];
+        const isPm = Object.values(col.notes || {}).some((n) => n?.tech === 'pm');
+        pmRow += (isPm ? 'PM'.padEnd(w, ' ') : ' '.repeat(w));
+      });
+      lines.push(pmRow.trimEnd());
+    }
+
+    for (let s = 0; s < labels.length; s++) {
+      let row = `${labels[s].padEnd(2, ' ')}|`;
+      chunk.forEach((col, ci) => {
+        const w = colWidths[ci];
+        const tok = formatTabCellToken(col.notes?.[s]);
+        if (!tok) {
+          row += '-'.repeat(w);
+        } else {
+          const padLeft = Math.floor((w - tok.length) / 2);
+          const padRight = w - tok.length - padLeft;
+          row += '-'.repeat(padLeft) + tok + '-'.repeat(padRight);
+        }
+      });
+      row += '|';
+      lines.push(row);
+    }
+    stanzas.push(lines.join('\n'));
   }
 
-  return lines.join('\n');
+  return stanzas.join('\n\n');
 }
 
 /**
  * Tokenizes one string's tab content into ordered note events with character positions.
- * Supports:
- * - Chained hammer-on / pull-off / slides: 10p9p7, 7h8, 10h12p10, 7/9, 9\7, /8, /12
- * - Parenthesis bends & releases: 9(11), 7(8), 10(12)~, (11)9, 9(11)(12)(11)9
- * - Standard b/r/~/x: 9b11, 11r9, 9~, 7b, x
+ * Supports EVERY common real-world guitar tab syntax:
+ * - Chained hammer-on / pull-off / tapping: 10p9p7, 7h8, 10h12p10, 8p6-8p6, t12
+ * - Connected & chained slides: 5/6, 6\5, 8/10, 10/13\10, 13/15\13, 7/9\7, 10/13\8/10~~
+ * - Slide-in & slide-out (up or down): /8, /17~~, 13\, 15\-, 8/--, 10/--, 15/17\, 17/18\, 10/13\
+ * - Vibrato & wide vibrato + compound slide-out: 9~, 8~~, 10~~\, 13~~\, 15~~\, 13/15~~
+ * - Parenthesis bends, releases & chains: 9(11), 7(8), 10(12)~, (11)9, 9(11)(12)(11)9, 9b11, 11r9
+ * - Natural harmonics <12>, pinch harmonics [7], ghost notes (7), trills 7tr9, dead notes x
  */
 function tokenizeTabStringLine(inner) {
   const events = [];
   let i = 0;
   const n = inner.length;
   let lastPitch = null;
+  let lastEndPos = -99;
+
+  const isDigit = (c) => c >= '0' && c <= '9';
 
   const readDigits = (idx) => {
     let j = idx;
-    while (j < n && inner[j] >= '0' && inner[j] <= '9') j++;
+    while (j < n && isDigit(inner[j])) j++;
     if (j === idx) return null;
-    const raw = inner.slice(idx, j);
-    const val = Number(raw);
+    const val = Number(inner.slice(idx, j));
     if (!Number.isFinite(val) || val > 28) return null;
     return { val, end: j };
+  };
+
+  // Reads trailing vibrato (~ or ~~) AND trailing slide-out (/ or \ when NOT followed by a digit!)
+  const readTrailingMods = (idx) => {
+    let end = idx;
+    let vib = 0;
+    let exitSlide = '';
+    while (end < n) {
+      if (inner[end] === '~') {
+        let tildeCount = 0;
+        while (end < n && inner[end] === '~') { tildeCount++; end++; }
+        vib = Math.max(vib, tildeCount >= 2 ? 2 : 1);
+      } else if (inner[end] === '/' && !isDigit(inner[end + 1])) {
+        exitSlide = 'up';
+        end++;
+      } else if (inner[end] === '\\' && !isDigit(inner[end + 1])) {
+        exitSlide = 'down';
+        end++;
+      } else {
+        break;
+      }
+    }
+    return { vib, exitSlide, end };
   };
 
   while (i < n) {
@@ -346,188 +443,262 @@ function tokenizeTabStringLine(inner) {
     if (ch === 'x' || ch === 'X') {
       events.push({ pos: i, endPos: i + 1, note: { fret: 'x', tech: '' } });
       lastPitch = null;
+      lastEndPos = i + 1;
       i++;
       continue;
     }
 
-    // Prefix technique: h7, p5, t12, /7, \7, s7
+    // Natural harmonic: <12>, <7>~
+    if (ch === '<') {
+      const d = readDigits(i + 1);
+      if (d && inner[d.end] === '>') {
+        const mods = readTrailingMods(d.end + 1);
+        events.push({
+          pos: i,
+          endPos: mods.end,
+          note: { fret: Math.min(24, d.val), tech: 'nh', vib: mods.vib, exitSlide: mods.exitSlide },
+        });
+        lastPitch = d.val;
+        lastEndPos = mods.end;
+        i = mods.end;
+        continue;
+      }
+      i++;
+      continue;
+    }
+
+    // Pinch / Artificial harmonic: [7], [7]~~
+    if (ch === '[') {
+      const d = readDigits(i + 1);
+      if (d && inner[d.end] === ']') {
+        const mods = readTrailingMods(d.end + 1);
+        events.push({
+          pos: i,
+          endPos: mods.end,
+          note: { fret: Math.min(24, d.val), tech: 'ph', vib: mods.vib, exitSlide: mods.exitSlide },
+        });
+        lastPitch = d.val;
+        lastEndPos = mods.end;
+        i = mods.end;
+        continue;
+      }
+      i++;
+      continue;
+    }
+
+    // Prefix technique: h7, p5, t12, /7, \5, s7 (handles chained slides like 5/6, 6\5, 10/13\8/10~~, /17~~, 15/17\!)
     if ('hpt/\\sHPT'.includes(ch)) {
       const d = readDigits(i + 1);
       if (d) {
         const startPos = i;
-        let tech = ch.toLowerCase();
-        if (tech === 's') tech = '/';
+        const isAdjacentChain = (startPos === lastEndPos && lastPitch !== null);
+        let tech = ch === '\\' ? 'sd' : ch.toLowerCase();
+        if (tech === 's') tech = (isAdjacentChain && d.val < lastPitch) ? 'sd' : '/';
+        const slideFrom = (tech === '/' || tech === 'sd') && isAdjacentChain ? lastPitch : undefined;
         let end = d.end;
-        let vib = false;
+
         // Check for immediate bend after prefix, e.g. /10(12)~
         if (inner[end] === '(') {
           const target = readDigits(end + 1);
           if (target && inner[target.end] === ')') {
-            end = target.end + 1;
-            if (inner[end] === '~') { vib = true; end++; }
+            const mods = readTrailingMods(target.end + 1);
             events.push({
               pos: startPos,
-              endPos: end,
-              note: { fret: Math.min(24, d.val), tech: 'b', bendTo: target.val, vib },
+              endPos: mods.end,
+              note: { fret: Math.min(24, d.val), tech: 'b', bendTo: target.val, vib: mods.vib, exitSlide: mods.exitSlide },
             });
             lastPitch = target.val;
-            i = end;
+            lastEndPos = mods.end;
+            i = mods.end;
             continue;
           }
         }
-        if (inner[end] === '~') { vib = true; end++; }
+
+        const mods = readTrailingMods(end);
         events.push({
           pos: startPos,
-          endPos: end,
-          note: { fret: Math.min(24, d.val), tech, vib },
+          endPos: mods.end,
+          note: {
+            fret: Math.min(24, d.val),
+            tech,
+            ...(slideFrom !== undefined ? { slideFrom } : {}),
+            ...(mods.vib ? { vib: mods.vib } : {}),
+            ...(mods.exitSlide ? { exitSlide: mods.exitSlide } : {}),
+          },
         });
         lastPitch = d.val;
-        i = end;
+        lastEndPos = mods.end;
+        i = mods.end;
         continue;
       }
       i++;
       continue;
     }
 
-    // Pre-bend / multi-bend parenthesis: "(11)9", "(12)", "(11)9~"
+    // Parenthesis: pre-bend release "(11)9", multi-bend step "(12)", or standalone ghost note "(7)"
     if (ch === '(') {
       const startPos = i;
       const inside = readDigits(i + 1);
       if (inside && inner[inside.end] === ')') {
-        let end = inside.end + 1;
-        // Check if immediately followed by a release fret number: e.g. "(11)9"
-        const after = readDigits(end);
+        const afterEnd = inside.end + 1;
+        const after = readDigits(afterEnd);
         if (after && after.val < inside.val) {
-          end = after.end;
-          let vib = false;
-          if (inner[end] === '~') { vib = true; end++; }
+          const mods = readTrailingMods(after.end);
           events.push({
             pos: startPos,
-            endPos: end,
-            note: { fret: Math.min(24, after.val), tech: 'r', bendFrom: inside.val, vib },
+            endPos: mods.end,
+            note: { fret: Math.min(24, after.val), tech: 'r', bendFrom: inside.val, vib: mods.vib, exitSlide: mods.exitSlide },
           });
           lastPitch = after.val;
-          i = end;
+          lastEndPos = mods.end;
+          i = mods.end;
           continue;
         }
-        // Standalone step in a multi-bend chain like 9(11)(12)(11)9
-        let vib = false;
-        if (inner[end] === '~') { vib = true; end++; }
-        if (lastPitch !== null && inside.val > lastPitch) {
+        const mods = readTrailingMods(afterEnd);
+        const isChain = (startPos === lastEndPos && lastPitch !== null);
+        if (isChain && inside.val > lastPitch) {
           events.push({
             pos: startPos,
-            endPos: end,
-            note: { fret: Math.min(24, lastPitch), tech: 'b', bendTo: inside.val, vib },
+            endPos: mods.end,
+            note: { fret: Math.min(24, lastPitch), tech: 'b', bendTo: inside.val, vib: mods.vib, exitSlide: mods.exitSlide },
           });
-        } else if (lastPitch !== null && inside.val < lastPitch) {
+          lastPitch = inside.val;
+        } else if (isChain && inside.val < lastPitch) {
           events.push({
             pos: startPos,
-            endPos: end,
-            note: { fret: Math.min(24, inside.val), tech: 'r', bendFrom: lastPitch, vib },
+            endPos: mods.end,
+            note: { fret: Math.min(24, inside.val), tech: 'r', bendFrom: lastPitch, vib: mods.vib, exitSlide: mods.exitSlide },
           });
+          lastPitch = inside.val;
         } else {
+          // Standalone ghost note: (7)
           events.push({
             pos: startPos,
-            endPos: end,
-            note: { fret: Math.min(24, inside.val), tech: vib ? '~' : '', vib },
+            endPos: mods.end,
+            note: { fret: Math.min(24, inside.val), tech: 'g', vib: mods.vib, exitSlide: mods.exitSlide },
           });
+          lastPitch = inside.val;
         }
-        lastPitch = inside.val;
-        i = end;
+        lastEndPos = mods.end;
+        i = mods.end;
         continue;
       }
       i++;
       continue;
     }
 
-    // Plain fret number (possibly followed by (11), b11, r9, b, ~, \)
+    // Plain fret number (possibly followed by (11), b11, r9, tr9, ~, ~~, \, /, ~~\)
     const d = readDigits(i);
     if (d) {
       const startPos = i;
       let end = d.end;
       const fretVal = Math.min(24, d.val);
 
-      // Case A: Fret followed by parenthesis bend: "9(11)", "7(8)", "10(12)~"
+      // Trill: 7tr9
+      if ((inner[end] === 't' || inner[end] === 'T') && (inner[end + 1] === 'r' || inner[end + 1] === 'R')) {
+        const target = readDigits(end + 2);
+        if (target) {
+          events.push({
+            pos: startPos,
+            endPos: target.end,
+            note: { fret: fretVal, tech: 'tr', trillTo: Math.min(24, target.val) },
+          });
+          lastPitch = fretVal;
+          lastEndPos = target.end;
+          i = target.end;
+          continue;
+        }
+      }
+
+      // Parenthesis bend: 9(11), 7(8), 10(12)~, 10(12)~~\
       if (inner[end] === '(') {
         const target = readDigits(end + 1);
         if (target && inner[target.end] === ')') {
-          end = target.end + 1;
-          let vib = false;
-          if (inner[end] === '~') { vib = true; end++; }
+          const mods = readTrailingMods(target.end + 1);
           events.push({
             pos: startPos,
-            endPos: end,
-            note: { fret: fretVal, tech: target.val < fretVal ? 'r' : 'b', bendTo: target.val >= fretVal ? target.val : undefined, bendFrom: target.val < fretVal ? fretVal : undefined, vib },
+            endPos: mods.end,
+            note: {
+              fret: fretVal,
+              tech: target.val < fretVal ? 'r' : 'b',
+              bendTo: target.val >= fretVal ? target.val : undefined,
+              bendFrom: target.val < fretVal ? fretVal : undefined,
+              vib: mods.vib,
+              exitSlide: mods.exitSlide,
+            },
           });
           lastPitch = target.val;
-          i = end;
+          lastEndPos = mods.end;
+          i = mods.end;
           continue;
         }
       }
 
-      // Case B: "9b11" or "11r9"
+      // Bend: 9b11, 7^8, 7b
       if (inner[end] === 'b' || inner[end] === 'B' || inner[end] === '^') {
         const target = readDigits(end + 1);
         if (target) {
-          end = target.end;
-          let vib = false;
-          if (inner[end] === '~') { vib = true; end++; }
+          const mods = readTrailingMods(target.end);
           events.push({
             pos: startPos,
-            endPos: end,
-            note: { fret: fretVal, tech: 'b', bendTo: target.val, vib },
+            endPos: mods.end,
+            note: { fret: fretVal, tech: 'b', bendTo: target.val, vib: mods.vib, exitSlide: mods.exitSlide },
           });
           lastPitch = target.val;
-          i = end;
+          lastEndPos = mods.end;
+          i = mods.end;
           continue;
         }
-        end++;
-        let vib = false;
-        if (inner[end] === '~') { vib = true; end++; }
-        events.push({ pos: startPos, endPos: end, note: { fret: fretVal, tech: 'b', vib } });
+        const mods = readTrailingMods(end + 1);
+        events.push({
+          pos: startPos,
+          endPos: mods.end,
+          note: { fret: fretVal, tech: 'b', vib: mods.vib, exitSlide: mods.exitSlide },
+        });
         lastPitch = fretVal + 2;
-        i = end;
+        lastEndPos = mods.end;
+        i = mods.end;
         continue;
       }
 
+      // Release: 11r9
       if (inner[end] === 'r' || inner[end] === 'R') {
         const target = readDigits(end + 1);
         if (target) {
-          end = target.end;
-          let vib = false;
-          if (inner[end] === '~') { vib = true; end++; }
+          const mods = readTrailingMods(target.end);
           events.push({
             pos: startPos,
-            endPos: end,
-            note: { fret: Math.min(24, target.val), tech: 'r', bendFrom: fretVal, vib },
+            endPos: mods.end,
+            note: { fret: Math.min(24, target.val), tech: 'r', bendFrom: fretVal, vib: mods.vib, exitSlide: mods.exitSlide },
           });
           lastPitch = target.val;
-          i = end;
+          lastEndPos = mods.end;
+          i = mods.end;
           continue;
         }
       }
 
-      // Case C: Trailing slide out "\" (when NOT followed by a digit) or vibrato "~"
-      if (inner[end] === '\\' && !(inner[end + 1] >= '0' && inner[end + 1] <= '9')) {
-        end++;
-        events.push({ pos: startPos, endPos: end, note: { fret: fretVal, tech: '\\' } });
-        lastPitch = fretVal;
-        i = end;
-        continue;
-      }
+      // Trailing vibrato (~, ~~) and/or slide-out (\, /) such as 10~~\, 13\, 10/--, 8~~
+      const mods = readTrailingMods(end);
+      let tech = '';
+      if (mods.vib === 2) tech = '~~';
+      else if (mods.vib === 1) tech = '~';
+      else if (mods.exitSlide === 'up') tech = 'su';
+      else if (mods.exitSlide === 'down') tech = '\\';
 
-      if (inner[end] === '~') {
-        end++;
-        events.push({ pos: startPos, endPos: end, note: { fret: fretVal, tech: '~', vib: true } });
-        lastPitch = fretVal;
-        i = end;
-        continue;
-      }
-
-      // Plain note
-      events.push({ pos: startPos, endPos: end, note: { fret: fretVal, tech: '' } });
+      events.push({
+        pos: startPos,
+        endPos: mods.end,
+        note: {
+          fret: fretVal,
+          tech,
+          ...(mods.vib ? { vib: mods.vib } : {}),
+          ...(mods.exitSlide ? { exitSlide: mods.exitSlide } : {}),
+        },
+      });
       lastPitch = fretVal;
-      i = end;
+      lastEndPos = mods.end;
+      i = mods.end;
       continue;
     }
 
@@ -538,16 +709,14 @@ function tokenizeTabStringLine(inner) {
 }
 
 /**
- * Splits multi-stanza ASCII tabs (including 5-line or 6-line blocks) and parses ALL blocks in order!
- * Respects simultaneous vertical chords across different strings while keeping chained notes
- * on the same string (e.g. 10p9p7, 9(11)(12)(11)9) in distinct chronological steps with realistic rhythm durations.
+ * Splits multi-stanza ASCII tabs (including CifraClub / Ultimate Guitar dumps with lyrics,
+ * chord names, section headers, and 5- or 6-line tab blocks) and parses ALL tab blocks in order!
  */
 export function parseAsciiTab(asciiText, tuning) {
   const labels = getTabStringLabels(tuning);
   const strCount = labels.length;
   const allLines = (asciiText || '').split(/\r?\n/);
 
-  // 1. Group lines into tab stanzas/blocks (split on blank lines or repeated string block)
   const blocks = [];
   let currentBlock = [];
   const isTabLine = (l) => /^\s*[A-Ga-g#b]{0,2}\s*\|/.test(l) && /[0-9xX\-]/.test(l);
@@ -579,11 +748,9 @@ export function parseAsciiTab(asciiText, tuning) {
     const usable = block.slice(0, strCount).map((line) => {
       const firstBar = line.indexOf('|');
       const lastBar = line.lastIndexOf('|');
-      const inner = lastBar > firstBar ? line.slice(firstBar + 1, lastBar) : line.slice(firstBar + 1);
-      return inner;
+      return lastBar > firstBar ? line.slice(firstBar + 1, lastBar) : line.slice(firstBar + 1);
     });
 
-    // Collect all tokenized events across every string in this block
     const rawEvents = [];
     usable.forEach((inner, sIdx) => {
       const evs = tokenizeTabStringLine(inner);
@@ -597,11 +764,8 @@ export function parseAsciiTab(asciiText, tuning) {
       continue;
     }
 
-    // Sort events by character column position (and string index for determinism)
     rawEvents.sort((a, b) => (a.pos - b.pos) || (a.sIdx - b.sIdx));
 
-    // Cluster simultaneous notes on DIFFERENT strings (within +/-1 char) into vertical chords,
-    // while ALWAYS starting a new column if the SAME string already has a note in the current column!
     const blockCols = [];
     for (const ev of rawEvents) {
       const prev = blockCols[blockCols.length - 1];
@@ -617,25 +781,24 @@ export function parseAsciiTab(asciiText, tuning) {
       }
     }
 
-    // Estimate musical rhythm duration from spacing between consecutive events
     for (let c = 0; c < blockCols.length; c++) {
       const cur = blockCols[c];
       const next = blockCols[c + 1];
       let dur = 0.5;
       if (next) {
         const gap = Math.max(0, next.pos - cur.endPos);
-        if (gap === 0) dur = 0.25;       // Immediate legato / chained bend: 10p9p7, 9(11)(12)(11)9
-        else if (gap <= 2) dur = 0.5;    // Tight eighth notes: 7-7-7-7, 8-8-8-8
-        else if (gap <= 6) dur = 1;      // Quarter note pause/sustain
-        else dur = 2;                    // Long sustained note: 7---------10
+        if (gap === 0) dur = 0.25;
+        else if (gap <= 2) dur = 0.5;
+        else if (gap <= 6) dur = 1;
+        else dur = 2;
       } else {
-        dur = 1; // Final note of block rings cleanly
+        dur = 1;
       }
       allCols.push({ dur, notes: cur.notes });
     }
   }
 
-  return allCols.length ? allCols.slice(0, 128) : null;
+  return allCols.length ? allCols.slice(0, 512) : null;
 }
 
 /**

@@ -196,22 +196,26 @@ export function formatTabCellToken(note) {
     ? '/'
     : (note.exitSlide === 'down' || t === '\\' ? '\\' : '');
 
+  const entryPrefix = note.entry === '/'
+    ? '/'
+    : (note.entry === 'sd' ? '\\' : (note.entry || ''));
+
   if (t === 'nh') return `<${f}>${vibStr}${exitStr}`;
   if (t === 'ph') return `[${f}]${vibStr}${exitStr}`;
   if (t === 'g') return `(${f})`;
   if (t === 'tr') return `${f}tr${Number.isFinite(Number(note.trillTo)) ? note.trillTo : Number(f) + 2}`;
   if (t === 'b' && Number.isFinite(Number(note.bendTo))) {
-    return `${f}(${note.bendTo})${vibStr}${exitStr}`;
+    return `${entryPrefix}${f}(${note.bendTo})${vibStr}${exitStr}`;
   }
   if (t === 'r' && Number.isFinite(Number(note.bendFrom))) {
-    return `(${note.bendFrom})${f}${vibStr}${exitStr}`;
+    return `${entryPrefix}(${note.bendFrom})${f}${vibStr}${exitStr}`;
   }
   if (t === 'h') return `h${f}${vibStr}${exitStr}`;
   if (t === 'p') return `p${f}${vibStr}${exitStr}`;
   if (t === 't') return `t${f}${vibStr}${exitStr}`;
   if (t === '/') return `/${f}${vibStr}${exitStr}`;
   if (t === 'sd') return `\\${f}${vibStr}${exitStr}`;
-  if (t === 'b') return `${f}b${vibStr}${exitStr}`;
+  if (t === 'b') return `${entryPrefix}${f}b${vibStr}${exitStr}`;
   if (t === 'r') return `r${f}${vibStr}${exitStr}`;
   return `${f}${vibStr}${exitStr}`;
 }
@@ -255,18 +259,48 @@ export function parseDirectCellInput(rawStr, existingTech = '') {
     return { fret: Math.min(24, Number(trill[1])), tech: 'tr', trillTo: Math.min(24, Number(trill[2])) };
   }
 
-  // Bend with target fret: 9(11), 10(12)~, 10(12)~~\, 9b11~
-  const bendPar = s.match(/^(\d{1,2})\((\d{1,2})\)(~{0,2}[\/\\]?)$/);
+  // Bend with optional entry prefix + target fret + vibrato/exit slide:
+  // e.g. 9(11), /7(9)\, \7(9)~~\, h7(9), 10(12)~, /7b9\
+  const bendPar = s.match(/^([hpt\/\\]?)(\d{1,2})\((\d{1,2})\)(~{0,2}[\/\\]?)$/i);
   if (bendPar) {
-    const f = Math.min(24, Number(bendPar[1]));
-    const to = Math.min(28, Number(bendPar[2]));
-    const tr = parseTrailing(bendPar[3]);
-    return { fret: f, tech: to < f ? 'r' : 'b', bendTo: to >= f ? to : undefined, bendFrom: to < f ? f : undefined, ...tr };
+    const entryRaw = bendPar[1];
+    const entry = entryRaw === '\\' ? 'sd' : entryRaw.toLowerCase();
+    const f = Math.min(24, Number(bendPar[2]));
+    const to = Math.min(28, Number(bendPar[3]));
+    const tr = parseTrailing(bendPar[4]);
+    return {
+      fret: f,
+      tech: to < f ? 'r' : 'b',
+      ...(entry ? { entry } : {}),
+      bendTo: to >= f ? to : undefined,
+      bendFrom: to < f ? f : undefined,
+      ...tr,
+    };
   }
-  const bendB = s.match(/^(\d{1,2})[b^](\d{1,2})(~{0,2}[\/\\]?)$/i);
+  const bendB = s.match(/^([hpt\/\\]?)(\d{1,2})[b^](\d{1,2})(~{0,2}[\/\\]?)$/i);
   if (bendB) {
-    const tr = parseTrailing(bendB[3]);
-    return { fret: Math.min(24, Number(bendB[1])), tech: 'b', bendTo: Math.min(28, Number(bendB[2])), ...tr };
+    const entryRaw = bendB[1];
+    const entry = entryRaw === '\\' ? 'sd' : entryRaw.toLowerCase();
+    const tr = parseTrailing(bendB[4]);
+    return {
+      fret: Math.min(24, Number(bendB[2])),
+      tech: 'b',
+      ...(entry ? { entry } : {}),
+      bendTo: Math.min(28, Number(bendB[3])),
+      ...tr,
+    };
+  }
+  const bendPlain = s.match(/^([hpt\/\\])(\d{1,2})b(~{0,2}[\/\\]?)$/i);
+  if (bendPlain) {
+    const entryRaw = bendPlain[1];
+    const entry = entryRaw === '\\' ? 'sd' : entryRaw.toLowerCase();
+    const tr = parseTrailing(bendPlain[3]);
+    return {
+      fret: Math.min(24, Number(bendPlain[2])),
+      tech: 'b',
+      entry,
+      ...tr,
+    };
   }
 
   // Pre-bend & release: (11)9, (11)9~, 11r9
@@ -497,7 +531,7 @@ function tokenizeTabStringLine(inner) {
         const slideFrom = (tech === '/' || tech === 'sd') && isAdjacentChain ? lastPitch : undefined;
         let end = d.end;
 
-        // Check for immediate bend after prefix, e.g. /10(12)~
+        // Check for immediate bend after prefix, e.g. /7(9)\, /10(12)~~, 5/7(9)\, h7(9), /7b9\
         if (inner[end] === '(') {
           const target = readDigits(end + 1);
           if (target && inner[target.end] === ')') {
@@ -505,13 +539,42 @@ function tokenizeTabStringLine(inner) {
             events.push({
               pos: startPos,
               endPos: mods.end,
-              note: { fret: Math.min(24, d.val), tech: 'b', bendTo: target.val, vib: mods.vib, exitSlide: mods.exitSlide },
+              note: {
+                fret: Math.min(24, d.val),
+                tech: target.val < d.val ? 'r' : 'b',
+                entry: tech,
+                ...(slideFrom !== undefined ? { slideFrom } : {}),
+                ...(target.val >= d.val ? { bendTo: target.val } : { bendFrom: d.val }),
+                ...(mods.vib ? { vib: mods.vib } : {}),
+                ...(mods.exitSlide ? { exitSlide: mods.exitSlide } : {}),
+              },
             });
             lastPitch = target.val;
             lastEndPos = mods.end;
             i = mods.end;
             continue;
           }
+        }
+        if (inner[end] === 'b' || inner[end] === 'B' || inner[end] === '^') {
+          const target = readDigits(end + 1);
+          const mods = readTrailingMods(target ? target.end : end + 1);
+          events.push({
+            pos: startPos,
+            endPos: mods.end,
+            note: {
+              fret: Math.min(24, d.val),
+              tech: 'b',
+              entry: tech,
+              ...(slideFrom !== undefined ? { slideFrom } : {}),
+              ...(target ? { bendTo: target.val } : {}),
+              ...(mods.vib ? { vib: mods.vib } : {}),
+              ...(mods.exitSlide ? { exitSlide: mods.exitSlide } : {}),
+            },
+          });
+          lastPitch = target ? target.val : d.val + 2;
+          lastEndPos = mods.end;
+          i = mods.end;
+          continue;
         }
 
         const mods = readTrailingMods(end);
@@ -801,8 +864,15 @@ export function parseAsciiTab(asciiText, tuning) {
   return allCols.length ? allCols.slice(0, 512) : null;
 }
 
+function escapeHtml(str) {
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
 /**
- * Compact playable TAB card preview (used inside Composer cards and Stage Mode).
+ * Compact playable TAB card preview (used inside Composer cards).
  */
 export function renderTabCardPreviewHTML(tab, tuning, { activeCol = -1, cardKey = '' } = {}) {
   const labels = getTabStringLabels(tuning);
@@ -820,7 +890,7 @@ export function renderTabCardPreviewHTML(tab, tuning, { activeCol = -1, cardKey 
                 const note = col.notes?.[sIdx];
                 const tok = formatTabCellToken(note);
                 const isPm = note?.tech === 'pm';
-                return `<span class="tab-prev-cell ${tok ? 'has-note' : ''} ${isPm ? 'is-pm' : ''} ${activeCol === cIdx ? 'is-now' : ''}" data-tcol="${cIdx}">${tok || '—'}</span>`;
+                return `<span class="tab-prev-cell ${tok ? 'has-note' : ''} ${isPm ? 'is-pm' : ''} ${activeCol === cIdx ? 'is-now' : ''}" data-tcol="${cIdx}">${tok ? escapeHtml(tok) : '—'}</span>`;
               }).join('')}
             </div>
             <span class="tab-bar-pipe">|</span>
@@ -829,6 +899,86 @@ export function renderTabCardPreviewHTML(tab, tuning, { activeCol = -1, cardKey 
       </div>
     </div>
   `;
+}
+
+/**
+ * Full-width ASCII TAB renderer for Stage Mode (Modo Palco):
+ * - Renders true monospaced ASCII lines ("e |---/7(9)~~\---|") broken into clean stanzas
+ * - ONLY actual notes and techniques are wrapped in `.stage-tab-note` for left-to-right color sweep
+ * - Dashes ("-") and pipes ("|") are static and NEVER change color!
+ */
+export function renderStageAsciiTabHTML(tab, tuning, { activeCol = -1, cardKey = '' } = {}) {
+  const labels = getTabStringLabels(tuning);
+  const cols = tab?.cols || [];
+  if (!cols.length) {
+    return `
+      <div class="stage-tab-ascii" data-tab-card-key="${cardKey}">
+        <div class="stage-tab-stanza">
+          ${labels.map((lb) => `<div class="stage-tab-line"><span class="stage-tab-str">${lb.padEnd(2, ' ')}</span><span class="stage-tab-pipe">|</span><span class="stage-tab-dash">----------------</span><span class="stage-tab-pipe">|</span></div>`).join('')}
+        </div>
+      </div>
+    `;
+  }
+
+  const CHUNK_SIZE = 22;
+  const stanzasHtml = [];
+
+  for (let start = 0; start < cols.length; start += CHUNK_SIZE) {
+    const chunk = cols.slice(start, start + CHUNK_SIZE);
+    const colWidths = chunk.map((col) => {
+      let w = 3;
+      for (let s = 0; s < labels.length; s++) {
+        const tok = formatTabCellToken(col.notes?.[s]);
+        if (tok.length + 2 > w) w = tok.length + 2;
+      }
+      return w;
+    });
+
+    const hasPm = chunk.some((col) => Object.values(col.notes || {}).some((n) => n?.tech === 'pm'));
+    const lines = [];
+
+    if (hasPm) {
+      let pmCells = '<span class="stage-tab-str">  </span><span class="stage-tab-pipe"> </span>';
+      chunk.forEach((col, ci) => {
+        const w = colWidths[ci];
+        const isPm = Object.values(col.notes || {}).some((n) => n?.tech === 'pm');
+        const globalCol = start + ci;
+        if (isPm) {
+          const padR = Math.max(0, w - 2);
+          pmCells += `<span class="stage-tab-note stage-tab-pm ${activeCol === globalCol ? 'is-now' : ''}" data-tcol="${globalCol}">PM</span><span class="stage-tab-dash">${' '.repeat(padR)}</span>`;
+        } else {
+          pmCells += `<span class="stage-tab-dash">${' '.repeat(w)}</span>`;
+        }
+      });
+      lines.push(`<div class="stage-tab-line stage-tab-pm-row">${pmCells}</div>`);
+    }
+
+    for (let s = 0; s < labels.length; s++) {
+      let row = `<span class="stage-tab-str">${labels[s].padEnd(2, ' ')}</span><span class="stage-tab-pipe">|</span>`;
+      chunk.forEach((col, ci) => {
+        const w = colWidths[ci];
+        const note = col.notes?.[s];
+        const tok = formatTabCellToken(note);
+        const globalCol = start + ci;
+        if (!tok) {
+          row += `<span class="stage-tab-dash">${'-'.repeat(w)}</span>`;
+        } else {
+          const padLeft = Math.floor((w - tok.length) / 2);
+          const padRight = w - tok.length - padLeft;
+          const isPm = note?.tech === 'pm';
+          if (padLeft > 0) row += `<span class="stage-tab-dash">${'-'.repeat(padLeft)}</span>`;
+          row += `<span class="stage-tab-note ${isPm ? 'is-pm' : ''} ${activeCol === globalCol ? 'is-now' : ''}" data-tcol="${globalCol}">${escapeHtml(tok)}</span>`;
+          if (padRight > 0) row += `<span class="stage-tab-dash">${'-'.repeat(padRight)}</span>`;
+        }
+      });
+      row += '<span class="stage-tab-pipe">|</span>';
+      lines.push(`<div class="stage-tab-line">${row}</div>`);
+    }
+
+    stanzasHtml.push(`<div class="stage-tab-stanza" data-stanza-start="${start}" data-stanza-end="${start + chunk.length - 1}">${lines.join('')}</div>`);
+  }
+
+  return `<div class="stage-tab-ascii" data-tab-card-key="${cardKey}">${stanzasHtml.join('')}</div>`;
 }
 
 /**
@@ -954,7 +1104,7 @@ export function renderTabEditorHTML({
                   return `
                     <input type="text"
                       inputmode="text"
-                      maxlength="8"
+                      maxlength="10"
                       autocomplete="off"
                       spellcheck="false"
                       class="tab-cell-input ${tok ? 'has-note' : ''} ${isPm ? 'is-pm' : ''} ${isSel ? 'selected' : ''} ${inRange ? 'in-range' : ''} ${activeCol === ci ? 'is-now' : ''}"
@@ -963,7 +1113,7 @@ export function renderTabEditorHTML({
                       value="${tok}"
                       placeholder="—"
                       aria-label="Corda ${lb}, Passo ${ci + 1}"
-                      title="Digite a casa (0–24, x) ou técnica como 9(11), 10(12)~, (11)9, h7, p5, /7">
+                      title="Digite casa (0–24, x) ou combinações como /7(9)\, 10(12)~~\, (11)9, h7, p5, <12>, [7]~~, 7tr9">
                   `;
                 }).join('')}
               </div>

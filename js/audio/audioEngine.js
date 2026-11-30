@@ -608,6 +608,7 @@ class GuitarAudioEngine {
     legato = false,
     absTime = null,
     tech = '',
+    entry = '',
     bendSemitones = null,
     slideSemitones = null,
     exitSlide = '',
@@ -632,12 +633,12 @@ class GuitarAudioEngine {
 
     const shiftedMidi = midi + (preset.octaveShift || 0) + harmonicShift;
     const effPalmMute = palmMute || tech === 'pm' || tech === 'g';
-    const effLegato = legato || tech === 'h' || tech === 'p' || tech === 't' || tech === 'r' || tech === 'nh';
+    const effLegato = legato || tech === 'h' || tech === 'p' || tech === 't' || tech === 'r' || tech === 'nh' || entry === 'h' || entry === 'p' || entry === 't';
     const effVib = vib === true ? 1 : (Number(vib) || (tech === '~~' ? 2 : (tech === '~' || tech === 'ph' ? 1 : 0)));
     const effExit = exitSlide || (tech === 'su' ? 'up' : (tech === '\\' ? 'down' : ''));
 
     let baseVel = velocity;
-    if (tech === 't') baseVel = Math.min(1.0, velocity * 1.08);
+    if (tech === 't' || entry === 't') baseVel = Math.min(1.0, velocity * 1.08);
     else if (tech === 'g') baseVel = velocity * 0.42;
     else if (tech === 'nh') baseVel = velocity * 0.78;
     const effVelocity = this.getHumanizeVelocity(baseVel);
@@ -646,6 +647,7 @@ class GuitarAudioEngine {
       palmMute: effPalmMute,
       legato: effLegato,
       tech,
+      entry,
       bendSemitones,
       slideSemitones,
       exitSlide: effExit,
@@ -677,6 +679,7 @@ class GuitarAudioEngine {
    * - Trill (tr)
    */
   applyArticulationToDetune(ctx, detuneParam, baseCents, tech, now, dur, sources, extras, {
+    entry = '',
     bendSemitones = null,
     slideSemitones = null,
     exitSlide = '',
@@ -701,74 +704,77 @@ class GuitarAudioEngine {
       extras.push(vibG);
     };
 
-    // 1. Entry / Body Pitch Contour
+    // Stage 1: Entry Contour (supports standalone / , sd, h, p, t OR combined entry + bend like /7(9)\)
+    const activeEntry = entry || ((tech === '/' || tech === 'sd' || tech === 'h' || tech === 'p' || tech === 't') ? tech : '');
     let endCents = baseCents;
-    let bodyDoneSec = 0.02;
+    let cursorSec = 0;
 
-    if (tech === 'h') {
+    if (activeEntry === 'h') {
       detuneParam.setValueAtTime(baseCents - 150, now);
-      bodyDoneSec = Math.min(0.032, dur * 0.3);
-      detuneParam.linearRampToValueAtTime(baseCents, now + bodyDoneSec);
-    } else if (tech === 'p') {
+      cursorSec = Math.min(0.032, dur * 0.22);
+      detuneParam.linearRampToValueAtTime(baseCents, now + cursorSec);
+    } else if (activeEntry === 'p') {
       detuneParam.setValueAtTime(baseCents + 150, now);
-      bodyDoneSec = Math.min(0.032, dur * 0.3);
-      detuneParam.linearRampToValueAtTime(baseCents, now + bodyDoneSec);
-    } else if (tech === 't') {
+      cursorSec = Math.min(0.032, dur * 0.22);
+      detuneParam.linearRampToValueAtTime(baseCents, now + cursorSec);
+    } else if (activeEntry === 't') {
       detuneParam.setValueAtTime(baseCents + 35, now);
-      bodyDoneSec = 0.016;
-      detuneParam.linearRampToValueAtTime(baseCents, now + bodyDoneSec);
-    } else if (tech === '/') {
-      // Slide UP into target fret (exact delta if slideFrom known, else 3 semitones)
+      cursorSec = 0.016;
+      detuneParam.linearRampToValueAtTime(baseCents, now + cursorSec);
+    } else if (activeEntry === '/') {
       const deltaCents = Number.isFinite(slideSemitones) ? Math.max(100, Math.min(1200, Math.abs(slideSemitones) * 100)) : 300;
       detuneParam.setValueAtTime(baseCents - deltaCents, now);
-      bodyDoneSec = Math.min(0.09, dur * 0.38);
-      detuneParam.linearRampToValueAtTime(baseCents, now + bodyDoneSec);
-    } else if (tech === 'sd') {
-      // Slide DOWN into target fret (exact delta if slideFrom known, else 3 semitones)
+      cursorSec = Math.min(tech === 'b' ? 0.075 : 0.09, dur * 0.32);
+      detuneParam.linearRampToValueAtTime(baseCents, now + cursorSec);
+    } else if (activeEntry === 'sd') {
       const deltaCents = Number.isFinite(slideSemitones) ? Math.max(100, Math.min(1200, Math.abs(slideSemitones) * 100)) : 300;
       detuneParam.setValueAtTime(baseCents + deltaCents, now);
-      bodyDoneSec = Math.min(0.09, dur * 0.38);
-      detuneParam.linearRampToValueAtTime(baseCents, now + bodyDoneSec);
-    } else if (tech === 'b') {
-      const centsDelta = Number.isFinite(bendSemitones) ? Math.max(50, Math.min(500, bendSemitones * 100)) : 200;
-      bodyDoneSec = Math.min(0.15, dur * 0.45);
+      cursorSec = Math.min(tech === 'b' ? 0.075 : 0.09, dur * 0.32);
+      detuneParam.linearRampToValueAtTime(baseCents, now + cursorSec);
+    } else {
       detuneParam.setValueAtTime(baseCents, now);
-      detuneParam.linearRampToValueAtTime(baseCents + centsDelta, now + bodyDoneSec);
+    }
+
+    // Stage 2: Body Contour (Bend, Pre-Bend Release, or Trill — chains cleanly AFTER Stage 1!)
+    if (tech === 'b') {
+      const centsDelta = Number.isFinite(bendSemitones) ? Math.max(50, Math.min(500, bendSemitones * 100)) : 200;
+      const bendStartSec = cursorSec > 0 ? cursorSec + 0.01 : 0;
+      const bendEndSec = Math.min(dur * 0.72, bendStartSec + Math.min(0.14, dur * 0.38));
+      detuneParam.setValueAtTime(baseCents, now + bendStartSec);
+      detuneParam.linearRampToValueAtTime(baseCents + centsDelta, now + Math.max(bendStartSec + 0.03, bendEndSec));
       endCents = baseCents + centsDelta;
+      cursorSec = Math.max(bendStartSec + 0.03, bendEndSec);
     } else if (tech === 'r') {
       const centsDelta = Number.isFinite(bendSemitones) ? Math.max(50, Math.min(500, bendSemitones * 100)) : 200;
-      bodyDoneSec = Math.min(0.16, dur * 0.5);
+      const relEndSec = Math.min(0.16, dur * 0.5);
       detuneParam.setValueAtTime(baseCents + centsDelta, now);
-      detuneParam.linearRampToValueAtTime(baseCents, now + bodyDoneSec);
+      detuneParam.linearRampToValueAtTime(baseCents, now + relEndSec);
+      cursorSec = relEndSec;
     } else if (tech === 'tr') {
-      // Fast trill oscillation between baseCents and baseCents + trillSemitones*100
       const stepCents = Math.max(100, Math.min(500, Math.abs(trillSemitones || 2) * 100));
       const stepSec = 0.055;
       let t = now;
       let up = false;
-      detuneParam.setValueAtTime(baseCents, now);
       while (t < now + dur - 0.03) {
         t += stepSec;
         up = !up;
         detuneParam.setValueAtTime(up ? baseCents + stepCents : baseCents, Math.min(now + dur, t));
       }
       return;
-    } else {
-      detuneParam.setValueAtTime(baseCents, now);
     }
 
-    // 2. Composable Exit Slide Out (e.g., 10~~\, 15/17\, 8/--, 13\-)
+    // Stage 3: Composable Exit Slide Out (e.g., /7(9)\, 10~~\, 15/17\, 8/--, 13\-)
     if (exitSlide === 'down' || exitSlide === 'up') {
-      const slideStartSec = Math.max(bodyDoneSec + 0.03, Math.min(dur * 0.58, Math.max(0.06, dur - 0.16)));
+      const slideStartSec = Math.max(cursorSec + 0.03, Math.min(dur * 0.65, Math.max(0.06, dur - 0.14)));
       const slideEndSec = Math.max(slideStartSec + 0.04, dur);
       const slideDelta = exitSlide === 'up' ? 400 : -400;
       detuneParam.setValueAtTime(endCents, now + slideStartSec);
       detuneParam.linearRampToValueAtTime(endCents + slideDelta, now + slideEndSec);
     }
 
-    // 3. Composable Vibrato (~ or ~~)
+    // Stage 4: Composable Vibrato (~ or ~~)
     if (vib >= 1) {
-      attachVibrato(Math.max(0.05, bodyDoneSec + 0.02), vib);
+      attachVibrato(Math.max(0.05, cursorSec + 0.02), vib);
     }
   }
 
@@ -777,6 +783,7 @@ class GuitarAudioEngine {
     legato = false,
     detuneCents = 0,
     tech = '',
+    entry = '',
     bendSemitones = null,
     slideSemitones = null,
     exitSlide = '',
@@ -807,6 +814,7 @@ class GuitarAudioEngine {
     const extras = [];
 
     this.applyArticulationToDetune(ctx, src.detune, humanDetune, tech, now, actualDur, sources, extras, {
+      entry,
       bendSemitones,
       slideSemitones,
       exitSlide,
@@ -851,6 +859,7 @@ class GuitarAudioEngine {
     palmMute = false,
     legato = false,
     tech = '',
+    entry = '',
     bendSemitones = null,
     slideSemitones = null,
     exitSlide = '',
@@ -866,8 +875,9 @@ class GuitarAudioEngine {
     const cleanupNodes = [env];
 
     const finalize = (primaryOsc, stopAt) => {
-      if (((tech && tech !== 'pm' && tech !== 'g') || vib || exitSlide) && primaryOsc.detune) {
+      if (((tech && tech !== 'pm' && tech !== 'g') || entry || vib || exitSlide) && primaryOsc.detune) {
         this.applyArticulationToDetune(ctx, primaryOsc.detune, 0, tech, now, dur, sources, cleanupNodes, {
+          entry,
           bendSemitones,
           slideSemitones,
           exitSlide,
@@ -1180,7 +1190,7 @@ class GuitarAudioEngine {
       const t = setTimeout(() => {
         if (sessionId !== this.playbackSessionId) return;
         this.triggerStroke(valid, stroke, sIdx, eighthSec);
-        if (onBeatStep) onBeatStep(sIdx, Math.floor(sIdx / 2));
+        if (onBeatStep) onBeatStep(sIdx, Math.floor(sIdx / 2), eighthMs);
       }, fireMs);
       this.activeTimers.push(t);
     });
@@ -1221,7 +1231,7 @@ class GuitarAudioEngine {
           const baseTime = ctx.currentTime + SCHEDULE_LOOKAHEAD_SEC;
           entries.forEach((entry, idx) => {
             const noteObj = typeof entry.val === 'object' ? entry.val : { fret: entry.val, tech: '' };
-            const { fret, tech = '', bendTo, bendFrom, slideFrom, exitSlide = '', vib = 0, trillTo } = noteObj;
+            const { fret, tech = '', entry: entryArt = '', bendTo, bendFrom, slideFrom, exitSlide = '', vib = 0, trillTo } = noteObj;
             if (fret === 'x' || fret === 'X') {
               this.playPercussiveMute();
               return;
@@ -1239,8 +1249,9 @@ class GuitarAudioEngine {
             const trillSemitones = Number.isFinite(Number(trillTo)) ? Math.max(1, Math.abs(Number(trillTo) - fretNum)) : 2;
             this.playNote(midi, Math.max(0.22, colSec * 1.15), spreadSec, 0.86, {
               palmMute: tech === 'pm',
-              legato: tech === 'h' || tech === 'p' || tech === 't' || tech === 'r',
+              legato: tech === 'h' || tech === 'p' || tech === 't' || tech === 'r' || entryArt === 'h' || entryArt === 'p' || entryArt === 't',
               tech,
+              entry: entryArt,
               bendSemitones,
               slideSemitones,
               exitSlide,
@@ -1250,7 +1261,7 @@ class GuitarAudioEngine {
             });
           });
         }
-        if (onCol) onCol(colIdx, Math.floor((cursorMs / beatMs) % 4));
+        if (onCol) onCol(colIdx, Math.floor((cursorMs / beatMs) % 4), colMs);
       }, fireMs);
       this.activeTimers.push(t);
       cursorMs += colMs;
@@ -1355,39 +1366,41 @@ class GuitarAudioEngine {
 
       chordItems.forEach((item, idx) => {
         const offset = cursorMs;
-        const notifyT = setTimeout(() => {
-          if (sessionId !== this.playbackSessionId) return;
-          if (onChord) onChord(idx);
-        }, offset);
-        this.activeTimers.push(notifyT);
+        let itemDurMs = 0;
 
         if (item && item.kind === 'tab') {
-          const tabMs = this.scheduleTabBar(item.tab, item.tuning || Theory.getTuning(), {
+          itemDurMs = this.scheduleTabBar(item.tab, item.tuning || Theory.getTuning(), {
             bpm,
             baseDelayMs: offset,
             sessionId,
-            onCol: (colIdx, beatIdx) => {
-              if (onTabCol) onTabCol(idx, colIdx, beatIdx);
-              if (onBeatStep) onBeatStep(idx, colIdx, beatIdx);
+            onCol: (colIdx, beatIdx, colMs) => {
+              if (onTabCol) onTabCol(idx, colIdx, beatIdx, colMs);
+              if (onBeatStep) onBeatStep(idx, colIdx, beatIdx, colMs);
             },
           });
-          cursorMs += tabMs;
+          cursorMs += itemDurMs;
         } else {
           const midis = Array.isArray(item) ? item : item.midis;
           const customSteps = Array.isArray(item) ? null : item.customSteps;
           const chordCadence = Array.isArray(item) ? cadence : (item.cadence || cadence);
-          const barMs = this.scheduleChordBar(midis, {
+          itemDurMs = this.scheduleChordBar(midis, {
             bpm,
             cadence: chordCadence,
             customSteps,
             baseDelayMs: offset,
             sessionId,
-            onBeatStep: (stepIdx, beatIdx) => {
-              if (onBeatStep) onBeatStep(idx, stepIdx, beatIdx);
+            onBeatStep: (stepIdx, beatIdx, eighthMs) => {
+              if (onBeatStep) onBeatStep(idx, stepIdx, beatIdx, eighthMs);
             },
           });
-          cursorMs += barMs;
+          cursorMs += itemDurMs;
         }
+
+        const notifyT = setTimeout(() => {
+          if (sessionId !== this.playbackSessionId) return;
+          if (onChord) onChord(idx, itemDurMs);
+        }, offset);
+        this.activeTimers.push(notifyT);
       });
 
       const endTimer = setTimeout(() => {

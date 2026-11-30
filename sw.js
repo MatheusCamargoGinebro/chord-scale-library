@@ -4,7 +4,7 @@
  * and falls back seamlessly to cached assets when offline.
  */
 
-const CACHE_NAME = 'chord-scale-library-v16';
+const CACHE_NAME = 'chord-scale-library-v18';
 const ASSETS = [
   './',
   './index.html',

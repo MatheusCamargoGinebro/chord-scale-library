@@ -38,6 +38,7 @@ import {
   getTabStringLabels,
   getTabTotalBeats,
   renderTabCardPreviewHTML,
+  renderStageAsciiTabHTML,
   renderTabEditorHTML,
   TAB_TEMPLATES,
 } from '../ui/tabEditor.js';
@@ -267,20 +268,26 @@ export const ModComposer = {
       bpm,
       cadence,
       loop: false,
-      onChord: (flatIdx) => {
+      onChord: (flatIdx, itemDurMs = 2000) => {
         const entry = entries[flatIdx];
         if (!entry) return;
         const chKey = `${entry.sIdx}:${entry.cIdx}`;
+        const sweepMs = `${Math.max(120, Math.round(itemDurMs))}ms`;
         this.state.activeChordKey = chKey;
         this.state.playingSectionId = entry.secId;
         this.state.activeRepInfo = { secId: entry.secId, rep: entry.rep, totalReps: entry.totalReps };
         this.state.activeTabCol = -1;
 
-        container.querySelectorAll('.composer-chord-card, .stage-chord-card').forEach((el) => {
+        container.querySelectorAll('.composer-chord-card, .stage-chord-card, .stage-tab-row').forEach((el) => {
           const isNow = el.dataset.chKey === chKey;
-          el.classList.toggle('playing', isNow);
-          if (isNow && this.state.stageMode) {
-            el.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' });
+          el.classList.remove('playing');
+          if (isNow) {
+            el.style.setProperty('--sweep-dur', sweepMs);
+            void el.offsetWidth;
+            el.classList.add('playing');
+            if (this.state.stageMode) {
+              el.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' });
+            }
           }
         });
         container.querySelectorAll('.summary-chord-tag').forEach((el) => {
@@ -298,6 +305,9 @@ export const ModComposer = {
           }
         });
 
+        // Clear any leftover stage tab note highlights from previous tabs
+        container.querySelectorAll('.stage-tab-note.is-now').forEach((n) => n.classList.remove('is-now'));
+
         if (entry.chord.kind !== 'tab') {
           const strip = container.querySelector('#comp-pb-strum-strip');
           if (strip && strip.parentElement) {
@@ -305,21 +315,48 @@ export const ModComposer = {
           }
         }
       },
-      onTabCol: (flatIdx, colIdx, beatIdx) => {
+      onTabCol: (flatIdx, colIdx, beatIdx, colMs = 260) => {
         const entry = entries[flatIdx];
         if (!entry) return;
         const chKey = `${entry.sIdx}:${entry.cIdx}`;
+        const sweepMs = `${Math.max(85, Math.round(colMs))}ms`;
         this.state.activeTabCol = colIdx;
         this.state.activeBeat = beatIdx;
         container.querySelectorAll('.beat-dot').forEach((d, bi) => d.classList.toggle('on', bi === beatIdx));
 
+        // 1. Normal mode mini card preview
         container.querySelectorAll('.tab-visual-preview').forEach((pv) => {
           const isTarget = pv.dataset.tabCardKey === chKey;
           pv.querySelectorAll('.tab-prev-cell').forEach((cell) => {
-            cell.classList.toggle('is-now', isTarget && Number(cell.dataset.tcol) === colIdx);
+            cell.classList.remove('is-now');
+            if (isTarget && cell.classList.contains('has-note') && Number(cell.dataset.tcol) === colIdx) {
+              cell.style.setProperty('--sweep-dur', sweepMs);
+              void cell.offsetWidth;
+              cell.classList.add('is-now');
+            }
           });
         });
 
+        // 2. Stage Mode full-width ASCII tab — left-to-right color sweep on NOTES & TECHNIQUES ONLY (dashes untouched!)
+        container.querySelectorAll('.stage-tab-ascii').forEach((asciiEl) => {
+          const isTarget = asciiEl.dataset.tabCardKey === chKey;
+          asciiEl.querySelectorAll('.stage-tab-note').forEach((noteEl) => {
+            noteEl.classList.remove('is-now');
+            if (isTarget && Number(noteEl.dataset.tcol) === colIdx) {
+              noteEl.style.setProperty('--sweep-dur', sweepMs);
+              void noteEl.offsetWidth;
+              noteEl.classList.add('is-now');
+            }
+          });
+          if (isTarget) {
+            const activeStanza = [...asciiEl.querySelectorAll('.stage-tab-stanza')].find(
+              (st) => colIdx >= Number(st.dataset.stanzaStart) && colIdx <= Number(st.dataset.stanzaEnd)
+            );
+            activeStanza?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+          }
+        });
+
+        // 3. Inline Tab Editor if currently open
         if (this.state.editingTabKey && this.state.editingTabKey.secId === entry.secId && this.state.editingTabKey.cIdx === entry.cIdx) {
           container.querySelectorAll('.tab-col-hdr, .tab-cell-input').forEach((el) => {
             const c = Number(el.dataset.teColhdr ?? el.dataset.teCol);
@@ -327,9 +364,10 @@ export const ModComposer = {
           });
         }
       },
-      onBeatStep: (flatIdx, stepIdx, beatIdx) => {
+      onBeatStep: (flatIdx, stepIdx, beatIdx, eighthMs = 260) => {
         const entry = entries[flatIdx];
         if (!entry || entry.chord.kind === 'tab') return;
+        const sweepMs = `${Math.max(85, Math.round(eighthMs))}ms`;
         this.state.activeStep = stepIdx;
         this.state.activeBeat = beatIdx;
         highlightStrumStep(container, 'comp-pb', stepIdx);
@@ -339,7 +377,12 @@ export const ModComposer = {
         container.querySelectorAll('.stage-cadence-box').forEach((box) => {
           const isTarget = box.dataset.stageCadKey === chKey;
           box.querySelectorAll('.mini-strum-cell').forEach((cell) => {
-            cell.classList.toggle('is-now', isTarget && Number(cell.dataset.msStep) === stepIdx);
+            cell.classList.remove('is-now');
+            if (isTarget && !cell.classList.contains('is-rest') && Number(cell.dataset.msStep) === stepIdx) {
+              cell.style.setProperty('--sweep-dur', sweepMs);
+              void cell.offsetWidth;
+              cell.classList.add('is-now');
+            }
           });
         });
 
@@ -363,10 +406,10 @@ export const ModComposer = {
     this.state.activeStep = -1;
     this.state.activeTabCol = -1;
     if (container) {
-      container.querySelectorAll('.composer-chord-card, .stage-chord-card, .summary-chord-tag').forEach((el) => el.classList.remove('playing'));
+      container.querySelectorAll('.composer-chord-card, .stage-chord-card, .stage-tab-row, .summary-chord-tag').forEach((el) => el.classList.remove('playing'));
       container.querySelectorAll('.composer-sec-card').forEach((el) => el.classList.remove('playing-section'));
       container.querySelectorAll('.beat-dot').forEach((d) => d.classList.remove('on'));
-      container.querySelectorAll('.mini-strum-cell, .tab-prev-cell, .tab-col-hdr, .tab-cell-input').forEach((c) => c.classList.remove('is-now'));
+      container.querySelectorAll('.mini-strum-cell, .tab-prev-cell, .stage-tab-note, .tab-col-hdr, .tab-cell-input').forEach((c) => c.classList.remove('is-now'));
       container.querySelectorAll('[data-rep-status]').forEach((el) => { el.hidden = true; });
       highlightStrumStep(container, 'comp-pb', -1);
       const b = container.querySelector('#comp-play-song');
@@ -393,8 +436,9 @@ export const ModComposer = {
     const trillSemitones = Number.isFinite(Number(note.trillTo)) ? Math.max(1, Math.abs(Number(note.trillTo) - fretNum)) : 2;
     AudioEngine.playNote(openMidi + fretNum, 0.75, 0, 0.85, {
       palmMute: note.tech === 'pm',
-      legato: note.tech === 'h' || note.tech === 'p' || note.tech === 't' || note.tech === 'r',
+      legato: note.tech === 'h' || note.tech === 'p' || note.tech === 't' || note.tech === 'r' || note.entry === 'h' || note.entry === 'p' || note.entry === 't',
       tech: note.tech || '',
+      entry: note.entry || '',
       bendSemitones,
       slideSemitones,
       exitSlide: note.exitSlide || '',
@@ -698,37 +742,61 @@ export const ModComposer = {
                     </span>
                     ${this.renderSectionSummaryHTML(sec, sIdx)}
                   </div>
-                  <div class="stage-chords-grid">
-                    ${sec.chords.map((ch, cIdx) => {
-                      const chKey = `${sIdx}:${cIdx}`;
+                  ${(() => {
+                    // Group consecutive chords into horizontal rows, while each TAB occupies its OWN full-width ASCII row!
+                    const rows = [];
+                    let chordBuf = [];
+                    sec.chords.forEach((ch, cIdx) => {
                       if (ch.kind === 'tab') {
+                        if (chordBuf.length) {
+                          rows.push({ kind: 'chords', items: chordBuf });
+                          chordBuf = [];
+                        }
+                        rows.push({ kind: 'tab', ch, cIdx });
+                      } else {
+                        chordBuf.push({ ch, cIdx });
+                      }
+                    });
+                    if (chordBuf.length) rows.push({ kind: 'chords', items: chordBuf });
+
+                    return rows.map((row) => {
+                      if (row.kind === 'tab') {
+                        const { ch, cIdx } = row;
+                        const chKey = `${sIdx}:${cIdx}`;
                         const activeCol = this.state.activeChordKey === chKey ? this.state.activeTabCol : -1;
                         return `
-                          <div class="stage-chord-card stage-tab-card ${this.state.activeChordKey === chKey ? 'playing' : ''}" data-ch-key="${chKey}">
-                            <div class="stage-chord-head">
+                          <div class="stage-tab-row ${this.state.activeChordKey === chKey ? 'playing' : ''}" data-ch-key="${chKey}">
+                            <div class="stage-tab-row-head">
                               <span class="badge badge-info">TAB</span>
-                              <strong>${ch.title || 'Tab'}</strong>
-                              <span class="badge badge-muted">${getTabTotalBeats(ch)}t</span>
+                              <strong class="stage-tab-row-title">${ch.title || 'Tab'}</strong>
+                              <span class="badge badge-muted">${ch.cols?.length || 0} passos · ${getTabTotalBeats(ch)}t</span>
                             </div>
-                            ${renderTabCardPreviewHTML(ch, tuning, { activeCol, cardKey: chKey })}
+                            ${renderStageAsciiTabHTML(ch, tuning, { activeCol, cardKey: chKey })}
                           </div>
                         `;
                       }
-                      const name = Theory.getChordDisplayName(ch.rootPc, ch.type);
-                      const { voicing } = this.getChordShape(ch, tuning);
-                      const steps = this.getStepsForComposerChord(sec.id, cIdx);
-                      const activeStep = this.state.activeChordKey === chKey ? this.state.activeStep : -1;
-                      const beatLabel = Number.isInteger(steps.length / 2) ? `${steps.length / 2}t` : `${(steps.length / 2).toFixed(1)}t`;
                       return `
-                        <div class="stage-chord-card ${this.state.activeChordKey === chKey ? 'playing' : ''}" data-ch-key="${chKey}">
-                          <div class="stage-chord-head"><strong>${name}</strong><span class="badge badge-muted">${beatLabel}</span></div>
-                          ${voicing ? renderVerticalChordSVG(voicing, { compact: false }) : ''}
-                          <div class="small muted-text" style="margin-bottom:6px;">${voicing?.label || ''}</div>
-                          ${renderStageCadenceBoxHTML(steps, { activeStep, cardKey: chKey })}
+                        <div class="stage-chords-grid">
+                          ${row.items.map(({ ch, cIdx }) => {
+                            const chKey = `${sIdx}:${cIdx}`;
+                            const name = Theory.getChordDisplayName(ch.rootPc, ch.type);
+                            const { voicing } = this.getChordShape(ch, tuning);
+                            const steps = this.getStepsForComposerChord(sec.id, cIdx);
+                            const activeStep = this.state.activeChordKey === chKey ? this.state.activeStep : -1;
+                            const beatLabel = Number.isInteger(steps.length / 2) ? `${steps.length / 2}t` : `${(steps.length / 2).toFixed(1)}t`;
+                            return `
+                              <div class="stage-chord-card ${this.state.activeChordKey === chKey ? 'playing' : ''}" data-ch-key="${chKey}">
+                                <div class="stage-chord-head"><strong class="stage-chord-title-sweep">${name}</strong><span class="badge badge-muted">${beatLabel}</span></div>
+                                ${voicing ? renderVerticalChordSVG(voicing, { compact: false }) : ''}
+                                <div class="small muted-text" style="margin-bottom:6px;">${voicing?.label || ''}</div>
+                                ${renderStageCadenceBoxHTML(steps, { activeStep, cardKey: chKey })}
+                              </div>
+                            `;
+                          }).join('')}
                         </div>
                       `;
-                    }).join('')}
-                  </div>
+                    }).join('');
+                  })()}
                 </div>
               `;
             }).join('')}

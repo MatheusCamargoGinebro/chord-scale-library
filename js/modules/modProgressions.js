@@ -129,10 +129,17 @@ export const ModProgressions = {
       bpm: this.getEffectiveBpm(),
       cadence: this.getEffectiveCadenceId(),
       loop: this.state.loopPlay,
-      onChord: (idx) => {
+      onChord: (idx, itemDurMs = 2000) => {
         this.state.activeChordIdx = idx;
+        const sweepMs = `${Math.max(120, Math.round(itemDurMs))}ms`;
         container.querySelectorAll('.prog-chord-card, .stage-chord-card').forEach((el) => {
-          el.classList.toggle('playing', Number(el.dataset.pchordIdx) === idx);
+          const isNow = Number(el.dataset.pchordIdx) === idx;
+          el.classList.remove('playing');
+          if (isNow) {
+            el.style.setProperty('--sweep-dur', sweepMs);
+            void el.offsetWidth;
+            el.classList.add('playing');
+          }
         });
         // Update live strum visualizer to show the currently playing chord's cadence steps
         const strip = container.querySelector('#prog-pb-strum-strip');
@@ -144,16 +151,22 @@ export const ModProgressions = {
           }
         }
       },
-      onBeatStep: (chordIdx, stepIdx, beatIdx) => {
+      onBeatStep: (chordIdx, stepIdx, beatIdx, eighthMs = 260) => {
         this.state.activeStep = stepIdx;
         this.state.activeBeat = beatIdx;
+        const sweepMs = `${Math.max(85, Math.round(eighthMs))}ms`;
         highlightStrumStep(container, 'prog-pb', stepIdx);
-        container.querySelectorAll('.beat-dot').forEach((d, bi) => d.classList.toggle('on', bi === beatIdx));
-        // Live-highlight exact cadence step under the playing chord in Stage Mode!
+        container.querySelectorAll('.beat-dot').forEach((d, bi) => d.classList.toggle('on', bi === (beatIdx % 4)));
+        // Live-highlight exact cadence step under the playing chord in Stage Mode with L->R sweep!
         container.querySelectorAll('.stage-cadence-box').forEach((box) => {
           const isTarget = box.dataset.stageCadKey === String(chordIdx);
           box.querySelectorAll('.mini-strum-cell').forEach((cell) => {
-            cell.classList.toggle('is-now', isTarget && Number(cell.dataset.msStep) === stepIdx);
+            cell.classList.remove('is-now');
+            if (isTarget && !cell.classList.contains('is-rest') && Number(cell.dataset.msStep) === stepIdx) {
+              cell.style.setProperty('--sweep-dur', sweepMs);
+              void cell.offsetWidth;
+              cell.classList.add('is-now');
+            }
           });
         });
         if (this.state.editingCadenceIdx === chordIdx) {
@@ -497,7 +510,7 @@ export const ModProgressions = {
                 <div class="stage-chord-card ${this.state.activeChordIdx === idx ? 'playing' : ''}" data-pchord-idx="${idx}">
                   <div class="stage-chord-head">
                     <span class="roman-badge">${ch.roman}</span>
-                    <strong>${cName}</strong>
+                    <strong class="stage-chord-title-sweep">${cName}</strong>
                   </div>
                   ${sh ? renderVerticalChordSVG(sh, { compact: false }) : ''}
                   <div class="small muted-text" style="margin-bottom:6px;">${sh?.label || ''}</div>

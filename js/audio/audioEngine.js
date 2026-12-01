@@ -576,7 +576,7 @@ class GuitarAudioEngine {
 
     if (!buffer) {
       const freq = Theory.midiToFreq(anchorMidi);
-      const dur = palmMute ? 0.36 : 1.75;
+      const dur = palmMute ? 0.36 : 2.4;
       const samples = synthesizeKarplusStrongSamples(freq, KS_SYNTH_SAMPLE_RATE, dur, {
         brightness: preset.brightness,
         damping: preset.damping,
@@ -614,8 +614,9 @@ class GuitarAudioEngine {
     exitSlide = '',
     vib = 0,
     trillSemitones = 2,
+    strictDuration = false,
   } = {}) {
-    if (this.muted || midi === null || midi === undefined) return;
+    if (this.muted || midi === null || midi === undefined) return [];
     const ctx = this.ensureContext();
     const preset = getTonePreset(this.tone);
     if (this.toneBusToneId !== preset.id) {
@@ -653,21 +654,26 @@ class GuitarAudioEngine {
       exitSlide: effExit,
       vib: effVib,
       trillSemitones,
+      strictDuration,
     };
 
     if (preset.engine === 'ks' || preset.engine === 'ks12') {
-      this.playPhysicalPluck(ctx, preset, shiftedMidi, duration, now, effVelocity, artOpts);
+      const voices = [];
+      const v1 = this.playPhysicalPluck(ctx, preset, shiftedMidi, duration, now, effVelocity, artOpts);
+      if (v1) voices.push(v1);
       if (preset.engine === 'ks12') {
         const pairMidi = shiftedMidi < 57 ? shiftedMidi + 12 : shiftedMidi;
-        this.playPhysicalPluck(ctx, preset, pairMidi, duration * 0.92, now + 0.007, effVelocity * 0.52, {
+        const v2 = this.playPhysicalPluck(ctx, preset, pairMidi, duration * 0.92, now + 0.007, effVelocity * 0.52, {
           ...artOpts,
           detuneCents: shiftedMidi < 57 ? 4 : 9,
         });
+        if (v2) voices.push(v2);
       }
-      return;
+      return voices;
     }
 
-    this.playDigitalSynth(ctx, preset, shiftedMidi, duration, now, effVelocity, artOpts);
+    const v = this.playDigitalSynth(ctx, preset, shiftedMidi, duration, now, effVelocity, artOpts);
+    return v ? [v] : [];
   }
 
   /**
@@ -789,6 +795,7 @@ class GuitarAudioEngine {
     exitSlide = '',
     vib = 0,
     trillSemitones = 2,
+    strictDuration = false,
   } = {}) {
     const { buffer, playbackRate } = this.getCachedKSBuffer(ctx, preset, midi, palmMute, legato);
     const src = ctx.createBufferSource();
@@ -798,8 +805,12 @@ class GuitarAudioEngine {
     src.playbackRate.setValueAtTime(playbackRate, now);
 
     const maxBufDur = buffer.duration / playbackRate;
-    const actualDur = Math.max(0.12, palmMute ? Math.min(duration, 0.30, maxBufDur) : Math.min(duration + 0.35, maxBufDur));
-    const holdEnd = Math.max(now + 0.02, now + actualDur - Math.min(0.14, actualDur * 0.45));
+    const actualDur = strictDuration
+      ? Math.max(0.06, Math.min(duration + 0.045, maxBufDur))
+      : Math.max(0.12, palmMute ? Math.min(duration, 0.30, maxBufDur) : Math.min(duration + 0.35, maxBufDur));
+    const holdEnd = strictDuration
+      ? Math.max(now + 0.015, now + Math.min(duration, actualDur - 0.02))
+      : Math.max(now + 0.02, now + actualDur - Math.min(0.14, actualDur * 0.45));
 
     const env = ctx.createGain();
     const gainLevel = 0.46 * velocity;
@@ -849,6 +860,7 @@ class GuitarAudioEngine {
 
     src.start(now);
     src.stop(now + actualDur + 0.035);
+    return voice;
   }
 
   /**
@@ -865,9 +877,12 @@ class GuitarAudioEngine {
     exitSlide = '',
     vib = 0,
     trillSemitones = 2,
+    strictDuration = false,
   } = {}) {
     const freq = Theory.midiToFreq(midi);
-    const dur = Math.max(0.18, palmMute ? Math.min(duration, 0.26) : Math.max(0.45, Math.min(duration, 2.2)));
+    const dur = strictDuration
+      ? Math.max(0.06, Math.min(duration, 4.0))
+      : Math.max(0.18, palmMute ? Math.min(duration, 0.26) : Math.max(0.45, Math.min(duration, 2.2)));
     const env = ctx.createGain();
     env.connect(this.synthBusInput);
 
@@ -897,6 +912,7 @@ class GuitarAudioEngine {
           o.stop(stopAt);
         } catch {}
       }
+      return voice;
     };
 
     if (preset.engine === 'fm_epiano') {
@@ -934,8 +950,7 @@ class GuitarAudioEngine {
 
       sources.push(carrier, mod, body2);
       cleanupNodes.push(modGain, body2Gain);
-      finalize(carrier, now + dur + 0.04);
-      return;
+      return finalize(carrier, now + dur + 0.04);
     }
 
     if (preset.engine === 'analog_pad') {
@@ -971,8 +986,7 @@ class GuitarAudioEngine {
       env.gain.setValueAtTime(peak * 0.85, now + holdT);
       env.gain.exponentialRampToValueAtTime(0.0008, now + dur + 0.04);
 
-      finalize(sources[0], now + dur + 0.06);
-      return;
+      return finalize(sources[0], now + dur + 0.06);
     }
 
     if (preset.engine === 'synth_pluck') {
@@ -999,8 +1013,7 @@ class GuitarAudioEngine {
 
       sources.push(o1, o2);
       cleanupNodes.push(filter, g2);
-      finalize(o1, now + pluckDur + 0.04);
-      return;
+      return finalize(o1, now + pluckDur + 0.04);
     }
 
     if (preset.engine === 'fm_bell') {
@@ -1020,8 +1033,7 @@ class GuitarAudioEngine {
 
       sources.push(car, mod);
       cleanupNodes.push(modG);
-      finalize(car, now + dur + 0.04);
-      return;
+      return finalize(car, now + dur + 0.04);
     }
 
     if (preset.engine === 'organ_b3') {
@@ -1048,14 +1060,13 @@ class GuitarAudioEngine {
       });
 
       const peak = 0.24 * velocity;
-      const holdT = Math.max(0.04, dur - 0.08);
+      const holdT = Math.max(0.015, dur - Math.min(0.08, dur * 0.35));
       env.gain.setValueAtTime(0.0001, now);
       env.gain.linearRampToValueAtTime(peak, now + 0.012);
       env.gain.setValueAtTime(peak * 0.9, now + holdT);
       env.gain.exponentialRampToValueAtTime(0.0008, now + dur);
 
-      finalize(sources[0], now + dur + 0.04);
-      return;
+      return finalize(sources[0], now + dur + 0.04);
     }
 
     if (preset.engine === 'lofi_keys') {
@@ -1079,16 +1090,16 @@ class GuitarAudioEngine {
       tapeFilter.connect(env);
 
       const peak = 0.28 * velocity;
-      const midT = Math.min(0.35, dur * 0.5);
+      const atk = Math.min(0.020, dur * 0.25);
+      const midT = Math.max(atk + 0.01, Math.min(0.35, dur * 0.5));
       env.gain.setValueAtTime(0.0001, now);
-      env.gain.linearRampToValueAtTime(peak, now + 0.020);
-      env.gain.exponentialRampToValueAtTime(peak * 0.55, now + Math.max(0.03, midT));
+      env.gain.linearRampToValueAtTime(peak, now + atk);
+      env.gain.exponentialRampToValueAtTime(peak * 0.55, now + midT);
       env.gain.exponentialRampToValueAtTime(0.0008, now + dur);
 
       sources.push(o1, o2, wow);
       cleanupNodes.push(wowG, g2, tapeFilter);
-      finalize(o1, now + dur + 0.04);
-      return;
+      return finalize(o1, now + dur + 0.04);
     }
 
     // 8-Bit Chiptune (Retro NES Pulse/Square wave)
@@ -1110,7 +1121,7 @@ class GuitarAudioEngine {
 
     sources.push(sq);
     cleanupNodes.push(bitFilter);
-    finalize(sq, now + chipDur + 0.04);
+    return finalize(sq, now + chipDur + 0.04);
   }
 
   /**
@@ -1199,7 +1210,8 @@ class GuitarAudioEngine {
   }
 
   /**
-   * Schedules a Guitar Tablature / Riff block with per-column durations & articulations
+   * Schedules a Guitar Tablature / Riff block with per-column durations, silent intervals (gaps),
+   * per-tab muteMode ('same_string' | 'any_note' | 'none') & articulations
    * (hammer-on, pull-off, tap, palm mute, slide in/out, bend, vibrato, dead note).
    * Returns total nominal duration in milliseconds.
    */
@@ -1209,14 +1221,41 @@ class GuitarAudioEngine {
     if (!cols.length) return beatMs * 2;
 
     const strCount = tuning.strings || tuning.midi.length;
+    const muteMode = tab?.muteMode === 'any_note' || tab?.muteMode === 'none' ? tab.muteMode : 'same_string';
+
+    // Track ringing voices within this tab playback pass for per-tab mute rules
+    const activeVoicesByString = new Map();
+    const allTabVoices = [];
+
+    const releaseList = (list, fadeSec = 0.022) => {
+      if (!list || !list.length) return;
+      for (const v of list) this.releaseVoiceQuickly(v, fadeSec);
+      list.length = 0;
+    };
+
+    const muteAllTabVoices = (fadeSec = 0.022) => {
+      releaseList(allTabVoices, fadeSec);
+      activeVoicesByString.forEach((list) => { list.length = 0; });
+    };
+
+    const muteStringVoices = (vStr, fadeSec = 0.020) => {
+      const list = activeVoicesByString.get(vStr);
+      if (list && list.length) releaseList(list, fadeSec);
+    };
+
     let cursorMs = 0;
 
     cols.forEach((col, colIdx) => {
       const colBeats = Math.max(0.06, Number(col.dur) || 0.5);
+      const gapBeats = Math.max(0, Number(col.gap) || 0);
       const colMs = colBeats * beatMs;
+      const gapMs = gapBeats * beatMs;
       const colSec = colMs / 1000;
-      const humanOffset = this.getHumanizeDelayMs(colMs);
-      const fireMs = Math.max(0, baseDelayMs + cursorMs + humanOffset);
+      const gapSec = gapMs / 1000;
+      const stepStartMs = cursorMs;
+      const hasGap = gapBeats > 0.001;
+      const humanOffset = this.getHumanizeDelayMs(colMs + gapMs);
+      const fireMs = Math.max(0, baseDelayMs + stepStartMs + humanOffset);
 
       const t = setTimeout(() => {
         if (sessionId !== this.playbackSessionId) return;
@@ -1227,6 +1266,13 @@ class GuitarAudioEngine {
           .sort((a, b) => b.vStr - a.vStr); // Low string -> high string natural pluck order
 
         if (entries.length) {
+          // Apply tab-level muting policy to voices still ringing from previous steps
+          if (muteMode === 'any_note') {
+            muteAllTabVoices(0.022);
+          } else if (muteMode === 'same_string') {
+            entries.forEach((entry) => muteStringVoices(entry.vStr, 0.020));
+          }
+
           const ctx = this.ensureContext();
           const baseTime = ctx.currentTime + SCHEDULE_LOOKAHEAD_SEC;
           entries.forEach((entry, idx) => {
@@ -1247,7 +1293,32 @@ class GuitarAudioEngine {
             else if (tech === 'r' && Number.isFinite(Number(bendFrom))) bendSemitones = Math.max(0.5, Number(bendFrom) - fretNum);
             const slideSemitones = Number.isFinite(Number(slideFrom)) ? Math.abs(fretNum - Number(slideFrom)) : null;
             const trillSemitones = Number.isFinite(Number(trillTo)) ? Math.max(1, Math.abs(Number(trillTo) - fretNum)) : 2;
-            this.playNote(midi, Math.max(0.22, colSec * 1.15), spreadSec, 0.86, {
+
+            const isMutedTech = tech === 'pm' || tech === 'g';
+            let noteDurSec;
+            let strictDur = false;
+
+            if (muteMode === 'none') {
+              // Never auto-mute unless the note itself has a muting technique (PM / ghost)
+              strictDur = false;
+              noteDurSec = isMutedTech
+                ? Math.max(0.14, colSec)
+                : Math.max(1.85, colSec + gapSec + 0.35);
+            } else if (muteMode === 'any_note') {
+              // Monophonic/clean mute: gate strictly on gap, and next note also mutes all prior voices
+              strictDur = hasGap;
+              noteDurSec = hasGap
+                ? Math.max(0.06, colSec)
+                : Math.max(0.22, colSec * 1.25);
+            } else {
+              // 'same_string': gate cleanly when user recorded an explicit gap; otherwise ring out naturally until muted by same string
+              strictDur = hasGap;
+              noteDurSec = hasGap
+                ? Math.max(0.06, colSec)
+                : (isMutedTech ? Math.max(0.14, colSec) : Math.max(1.6, colSec * 1.35));
+            }
+
+            const voices = this.playNote(midi, noteDurSec, spreadSec, 0.86, {
               palmMute: tech === 'pm',
               legato: tech === 'h' || tech === 'p' || tech === 't' || tech === 'r' || entryArt === 'h' || entryArt === 'p' || entryArt === 't',
               tech,
@@ -1257,14 +1328,36 @@ class GuitarAudioEngine {
               exitSlide,
               vib,
               trillSemitones,
+              strictDuration: strictDur,
               absTime: baseTime,
             });
+
+            if (Array.isArray(voices) && voices.length) {
+              allTabVoices.push(...voices);
+              let strList = activeVoicesByString.get(entry.vStr);
+              if (!strList) {
+                strList = [];
+                activeVoicesByString.set(entry.vStr, strList);
+              }
+              strList.push(...voices);
+            }
           });
         }
-        if (onCol) onCol(colIdx, Math.floor((cursorMs / beatMs) % 4), colMs);
+        if (onCol) onCol(colIdx, Math.floor((stepStartMs / beatMs) % 4), colMs);
       }, fireMs);
       this.activeTimers.push(t);
-      cursorMs += colMs;
+
+      // Clear active column highlight during the silent interval (gap) after the note finishes
+      if (hasGap && onCol) {
+        const silenceStartMs = Math.max(fireMs + 20, fireMs + colMs);
+        const gapTimer = setTimeout(() => {
+          if (sessionId !== this.playbackSessionId) return;
+          onCol(-1, Math.floor(((stepStartMs + colMs) / beatMs) % 4), gapMs);
+        }, silenceStartMs);
+        this.activeTimers.push(gapTimer);
+      }
+
+      cursorMs += colMs + gapMs;
     });
 
     return cursorMs;

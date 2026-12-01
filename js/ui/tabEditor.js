@@ -46,6 +46,31 @@ export const TAB_DURATIONS = [
   { val: 4, label: '1', title: 'Semibreve (4 tempos)' },
 ];
 
+export const TAB_GAP_PRESETS = [0, 0.25, 0.5, 1];
+
+export const TAB_MUTE_MODES = [
+  {
+    id: 'same_string',
+    label: 'Mesma corda',
+    title: 'Abafa automaticamente a nota anterior se a próxima nota tocada for na mesma corda',
+  },
+  {
+    id: 'any_note',
+    label: 'Qualquer nota',
+    title: 'Abafa automaticamente a nota anterior se qualquer outra nota for tocada após ela',
+  },
+  {
+    id: 'none',
+    label: 'Sem abafamento',
+    title: 'Não abafa notas automaticamente (apenas se definido pelo usuário em alguma técnica, como PM)',
+  },
+];
+
+export function getTabMuteMode(tab) {
+  const mode = tab?.muteMode;
+  return TAB_MUTE_MODES.some((m) => m.id === mode) ? mode : 'same_string';
+}
+
 export const TAB_TEMPLATES = [
   {
     id: 'open_g_arpeggio',
@@ -130,6 +155,7 @@ export function createNewTabItem(tabNumberOrTemplate = 1) {
         kind: 'tab',
         id: `tab_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
         title: tpl.name,
+        muteMode: 'same_string',
         cols: tpl.cols.map((c) => ({
           dur: c.dur,
           notes: JSON.parse(JSON.stringify(c.notes)),
@@ -142,6 +168,7 @@ export function createNewTabItem(tabNumberOrTemplate = 1) {
     kind: 'tab',
     id: `tab_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
     title: `Tab ${num}`,
+    muteMode: 'same_string',
     cols: Array.from({ length: 8 }, () => ({ dur: 0.5, notes: {} })),
   };
 }
@@ -156,7 +183,10 @@ export function getTabStringLabels(tuning) {
 }
 
 export function getTabTotalBeats(tab) {
-  const sum = (tab?.cols || []).reduce((acc, c) => acc + (Number(c.dur) || 0.5), 0);
+  const sum = (tab?.cols || []).reduce(
+    (acc, c) => acc + (Number(c.dur) || 0.5) + Math.max(0, Number(c.gap) || 0),
+    0
+  );
   return Math.round(sum * 100) / 100;
 }
 
@@ -165,6 +195,20 @@ export function formatDurationLabel(dur) {
   const preset = TAB_DURATIONS.find((d) => Math.abs(d.val - num) < 0.005);
   if (preset) return preset.label;
   return `${Number(num.toFixed(2))}t`;
+}
+
+export function formatGapLabel(gap) {
+  const num = Math.max(0, Number(gap) || 0);
+  if (num < 0.005) return '';
+  return `+${Number(num.toFixed(2))}t`;
+}
+
+export function cycleTabGap(currentGap) {
+  const num = Math.max(0, Number(currentGap) || 0);
+  const idx = TAB_GAP_PRESETS.findIndex((g) => Math.abs(g - num) < 0.005);
+  if (idx >= 0) return TAB_GAP_PRESETS[(idx + 1) % TAB_GAP_PRESETS.length];
+  // If coming from a custom Ctrl-recorded interval, a click clears it back to 0
+  return 0;
 }
 
 export function isCustomDuration(dur) {
@@ -1006,6 +1050,7 @@ export function renderTabEditorHTML({
   const curCol = cols[safeCol] || { dur: 0.5, notes: {} };
   const curNote = curCol.notes?.[safeStr] || null;
   const totalBeats = getTabTotalBeats(tab);
+  const muteMode = getTabMuteMode(tab);
   const ascii = formatTabAscii(tab, tuning);
 
   const rFrom = Math.max(1, Math.min(colCount, Number(rangeStart) || 1));
@@ -1026,7 +1071,7 @@ export function renderTabEditorHTML({
         </div>
       </div>
 
-      <!-- Toolbar: Presets + Column Actions -->
+      <!-- Toolbar: Presets + Tab Mute Policy + Column Actions -->
       <div class="cadence-editor-row" style="margin-bottom:10px;">
         <div class="pb-field">
           <label class="pb-label">Modelos Prontos</label>
@@ -1034,6 +1079,20 @@ export function renderTabEditorHTML({
             <option value="">Carregar exemplo de riff...</option>
             ${TAB_TEMPLATES.map((t) => `<option value="${t.id}">${t.name}</option>`).join('')}
           </select>
+        </div>
+
+        <div class="pb-field">
+          <label class="pb-label" title="Configuração geral desta tablatura para abafamento automático das notas ao tocar">Abafamento das Notas</label>
+          <div class="te-mute-mode-group" role="radiogroup" aria-label="Abafamento das notas nesta tablatura">
+            ${TAB_MUTE_MODES.map((m) => `
+              <button type="button"
+                class="pill-btn pill-xs te-mute-mode-btn ${muteMode === m.id ? 'active' : ''}"
+                data-mute-mode="${m.id}"
+                role="radio"
+                aria-checked="${muteMode === m.id ? 'true' : 'false'}"
+                title="${m.title}">${m.label}</button>
+            `).join('')}
+          </div>
         </div>
 
         <div class="action-bar">
@@ -1060,30 +1119,38 @@ export function renderTabEditorHTML({
             ${icon('clipboard', 12)} Colar Trecho (${tabRangeClipboard.cols.length}p após #${safeCol + 1})
           </button>
         ` : ''}
-        <span class="small muted-text" style="margin-left:auto;">Clique na fração para alternar · <strong>Ctrl+Segurar</strong> (ou segurar Espaço) grava a duração exata e avança.</span>
+        <span class="te-rec-status" hidden></span>
+        <span class="small muted-text te-rec-hint" style="margin-left:auto;">Segure <strong>Ctrl</strong>: <strong>segurar mouse</strong> define a nota · <strong>soltar mouse</strong> (com Ctrl) define o intervalo entre passos.</span>
       </div>
 
       <!-- Interactive Visual TAB Matrix (Header Duration Selector + Direct Type Cells) -->
       <div class="tab-matrix-scroll">
         <div class="tab-matrix">
-          <!-- Step Number + Direct Duration Selector Row -->
+          <!-- Step Number + Direct Duration & Inter-Step Interval Row -->
           <div class="tab-m-row tab-m-header">
-            <span class="tab-m-str-head">Passo</span>
+            <div class="tab-m-str-head tab-m-str-head-stack">
+              <span>Passo</span>
+              <span>Nota</span>
+              <span>Interv.</span>
+            </div>
             <div class="tab-m-cells">
               ${cols.map((col, ci) => {
                 const isPmCol = Object.values(col.notes || {}).some((n) => n?.tech === 'pm');
                 const inRange = hasRangeSel && (ci + 1) >= rFrom && (ci + 1) <= rTo;
                 const durLbl = formatDurationLabel(col.dur);
                 const customDur = isCustomDuration(col.dur);
+                const gapVal = Math.max(0, Number(col.gap) || 0);
+                const gapLbl = formatGapLabel(gapVal);
                 return `
                   <button type="button"
-                    class="tab-col-hdr ${ci === safeCol ? 'selected' : ''} ${inRange ? 'in-range' : ''} ${activeCol === ci ? 'is-now' : ''}"
+                    class="tab-col-hdr ${ci === safeCol ? 'selected' : ''} ${inRange ? 'in-range' : ''} ${activeCol === ci ? 'is-now' : ''} ${gapVal > 0 ? 'has-gap' : ''}"
                     data-te-colhdr="${ci}"
                     data-te-durcol="${ci}"
-                    aria-label="Passo ${ci + 1}, duração ${durLbl}"
-                    title="Clique: alternar fração (1/16..1) · Ctrl+Segurar (ou segurar Espaço): gravar duração exata e avançar · Shift+Clique: selecionar trecho">
+                    aria-label="Passo ${ci + 1}, duração ${durLbl}${gapLbl ? `, intervalo ${gapLbl}` : ''}"
+                    title="Clique na nota: alternar fração · Clique no intervalo: ajustar/zerar pausa · Segure Ctrl + clique/segure mouse: grava nota; solte mouse (com Ctrl): grava intervalo entre notas">
                     <span class="tab-col-num-lbl">${ci + 1}${isPmCol ? ' <span class="tab-pm-tag">PM</span>' : ''}</span>
                     <span class="tab-col-dur-pill ${customDur ? 'is-custom' : ''}">${durLbl}</span>
+                    <span class="tab-col-gap-pill ${gapVal > 0 ? 'has-gap' : ''}" data-te-gapcol="${ci}" title="${gapLbl ? `Intervalo após o passo ${ci + 1}: ${gapLbl} (clique para alternar ou zerar)` : 'Intervalo entre este passo e o próximo: 0t (clique para adicionar ou use Ctrl + soltar mouse)'}">${gapLbl || '0t'}</span>
                   </button>
                 `;
               }).join('')}

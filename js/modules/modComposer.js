@@ -31,8 +31,11 @@ import {
   formatTabAscii,
   formatTabCellToken,
   formatDurationLabel,
+  formatGapLabel,
   isCustomDuration,
   cycleTabDuration,
+  cycleTabGap,
+  getTabMuteMode,
   parseAsciiTab,
   parseDirectCellInput,
   getTabStringLabels,
@@ -41,6 +44,7 @@ import {
   renderStageAsciiTabHTML,
   renderTabEditorHTML,
   TAB_TEMPLATES,
+  TAB_MUTE_MODES,
 } from '../ui/tabEditor.js';
 
 const SECTION_TYPES = ['Verso', 'Pré-Refrão', 'Refrão', 'Solo', 'Ponte', 'Intro', 'Outro'];
@@ -448,6 +452,10 @@ export const ModComposer = {
   },
 
   render(container, app) {
+    if (this._cleanupTabRecorder) {
+      this._cleanupTabRecorder();
+      this._cleanupTabRecorder = null;
+    }
     this.ensureLoaded();
     const song = this.getActiveSong();
     const tuning = Theory.getTuning();
@@ -1335,6 +1343,23 @@ export const ModComposer = {
           AudioEngine.playTab(tab, { bpm: this.getEffectiveBpm(song), tuning, loop: false });
         });
 
+        // Per-tab general note muting policy ('same_string' | 'any_note' | 'none')
+        editor.querySelectorAll('.te-mute-mode-btn').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const nextMode = btn.dataset.muteMode;
+            const info = TAB_MUTE_MODES.find((m) => m.id === nextMode);
+            if (!info) return;
+            tab.muteMode = info.id;
+            this.save();
+            editor.querySelectorAll('.te-mute-mode-btn').forEach((b) => {
+              const isAct = b.dataset.muteMode === info.id;
+              b.classList.toggle('active', isAct);
+              b.setAttribute('aria-checked', isAct ? 'true' : 'false');
+            });
+            app.toast(`Abafamento de "${tab.title || 'Tab'}": ${info.label}`);
+          });
+        });
+
         editor.querySelector('.te-add-col')?.addEventListener('click', () => {
           if (tab.cols.length >= 512) return app.toast('Limite de 512 passos por bloco de tablatura.');
           const { col } = getSel();
@@ -1373,142 +1398,501 @@ export const ModComposer = {
           this.render(container, app);
         });
 
-        // Header Duration Button:
-        // - Normal Click: cycles standard fractions (1/16 -> 1/8 -> 1/4 -> 1/2 -> 1)
-        // - Ctrl + Hold (or Spacebar Hold when focused): records exact held duration while playing the step's notes,
-        //   and automatically advances + focuses the next step on release!
-        const playColNotesPreview = (colIdx, holdDurationSec = 2.2) => {
+        // Header Duration & Inter-Step Interval Recorder:
+        // - Normal Click on note pill: cycles standard fractions (1/16 -> 1/8 -> 1/4 -> 1/2 -> 1)
+        // - Normal Click on interval pill: cycles 0t -> +0.25t -> +0.5t -> +1t -> 0t (or clears custom Ctrl gap to 0t)
+        // - Hold Ctrl + Press/Hold Mouse: plays & records the step's sounding duration (dur)
+        // - Release Mouse (while still holding Ctrl): measures the interval (gap) until the next click or Ctrl release
+        // - Next Click (while still holding Ctrl): commits the interval (gap) on the previous step and starts recording the next step
+        const playColNotesPreview = (colIdx, holdDurationSec = 4.0) => {
           const col = tab.cols[colIdx];
-          if (!col || !col.notes) return;
+          if (!col || !col.notes) return { voices: [], byString: new Map(), strings: [] };
           const strCount = tuning.strings || tuning.midi.length;
+          const voices = [];
+          const byString = new Map();
+          const strings = [];
           Object.entries(col.notes).forEach(([sKey, n]) => {
             const vStr = Number(sKey);
             if (!n) return;
+            strings.push(vStr);
             if (n.fret === 'x' || n.fret === 'X') {
               AudioEngine.playPercussiveMute();
               return;
             }
             const openMidi = tuning.midi[strCount - 1 - vStr];
             if (openMidi === undefined) return;
-            AudioEngine.playNote(openMidi + Number(n.fret), holdDurationSec, 0, 0.85, {
+            const fretNum = Number(n.fret);
+            if (!Number.isFinite(fretNum) || fretNum < 0) return;
+            let bendSemitones = null;
+            if (n.tech === 'b' && Number.isFinite(Number(n.bendTo))) bendSemitones = Math.max(0.5, Number(n.bendTo) - fretNum);
+            else if (n.tech === 'r' && Number.isFinite(Number(n.bendFrom))) bendSemitones = Math.max(0.5, Number(n.bendFrom) - fretNum);
+            const slideSemitones = Number.isFinite(Number(n.slideFrom)) ? Math.abs(fretNum - Number(n.slideFrom)) : null;
+            const trillSemitones = Number.isFinite(Number(n.trillTo)) ? Math.max(1, Math.abs(Number(n.trillTo) - fretNum)) : 2;
+            const played = AudioEngine.playNote(openMidi + fretNum, holdDurationSec, 0, 0.85, {
               palmMute: n.tech === 'pm',
-              legato: n.tech === 'h' || n.tech === 'p' || n.tech === 't',
+              legato: n.tech === 'h' || n.tech === 'p' || n.tech === 't' || n.tech === 'r' || n.entry === 'h' || n.entry === 'p' || n.entry === 't',
               tech: n.tech || '',
+              entry: n.entry || '',
+              bendSemitones,
+              slideSemitones,
+              exitSlide: n.exitSlide || '',
+              vib: n.vib || 0,
+              trillSemitones,
             });
+            if (Array.isArray(played) && played.length) {
+              voices.push(...played);
+              byString.set(vStr, played.slice());
+            }
           });
+          return { voices, byString, strings };
+        };
+
+        const stopPreviewVoices = (voices) => {
+          if (!Array.isArray(voices) || !voices.length) return;
+          voices.forEach((v) => AudioEngine.releaseVoiceQuickly(v, 0.028));
+        };
+
+        const setRecStatusUI = (mode, text = '') => {
+          const statusEl = editor.querySelector('.te-rec-status');
+          const hintEl = editor.querySelector('.te-rec-hint');
+          if (!statusEl) return;
+          if (!mode || mode === 'idle') {
+            statusEl.hidden = true;
+            statusEl.classList.remove('is-note', 'is-gap');
+            statusEl.textContent = '';
+            if (hintEl) hintEl.hidden = false;
+            return;
+          }
+          statusEl.hidden = false;
+          statusEl.classList.toggle('is-note', mode === 'note');
+          statusEl.classList.toggle('is-gap', mode === 'gap');
+          statusEl.textContent = text;
+          if (hintEl) hintEl.hidden = true;
         };
 
         const updateDurButtonVisual = (ci) => {
           const hdr = editor.querySelector(`.tab-col-hdr[data-te-colhdr="${ci}"]`);
           const pill = hdr?.querySelector('.tab-col-dur-pill');
+          const gapPill = hdr?.querySelector('.tab-col-gap-pill');
           const durVal = tab.cols[ci]?.dur || 0.5;
+          const gapVal = Math.max(0, Number(tab.cols[ci]?.gap) || 0);
+          const durLbl = formatDurationLabel(durVal);
+          const gapLbl = formatGapLabel(gapVal);
           if (pill) {
-            pill.textContent = formatDurationLabel(durVal);
+            pill.textContent = durLbl;
             pill.classList.toggle('is-custom', isCustomDuration(durVal));
             pill.classList.remove('is-recording');
           }
-          hdr?.classList.remove('is-recording');
+          if (gapPill) {
+            gapPill.textContent = gapLbl || '0t';
+            gapPill.classList.toggle('has-gap', gapVal > 0);
+            gapPill.classList.remove('is-recording-gap');
+            gapPill.title = gapLbl
+              ? `Intervalo após o passo ${ci + 1}: ${gapLbl} (clique para alternar ou zerar)`
+              : 'Intervalo entre este passo e o próximo: 0t (clique para adicionar ou use Ctrl + soltar mouse)';
+          }
+          if (hdr) {
+            hdr.classList.remove('is-recording', 'is-recording-gap', 'is-next-target');
+            hdr.classList.toggle('has-gap', gapVal > 0);
+            hdr.setAttribute('aria-label', `Passo ${ci + 1}, duração ${durLbl}${gapLbl ? `, intervalo ${gapLbl}` : ''}`);
+          }
           syncLiveTabViews();
           const cardBeats = container.querySelector(`.composer-tab-card[data-ch-key="${chKey}"] .badge-muted`);
           if (cardBeats) cardBeats.textContent = `${getTabTotalBeats(tab)}t`;
         };
 
-        const startHoldDurationCapture = (ci, hdrEl, triggerType = 'pointer') => {
-          if (!tab.cols[ci]) return;
-          const pillEl = hdrEl.querySelector('.tab-col-dur-pill');
-          const startMs = performance.now();
-          const bpm = this.getEffectiveBpm(song);
-          const beatMs = 60000 / bpm;
+        const rec = {
+          phase: 'idle', // 'idle' | 'note' | 'gap'
+          ctrlHeld: false,
+          triggerType: 'pointer',
+          activeCol: -1,
+          nextCol: -1,
+          startMs: 0,
+          rafId: null,
+          voices: [],
+          allPreviewVoices: [],
+          previewVoicesByString: new Map(),
+          suppressNextClick: false,
+          suppressClickTimer: null,
+        };
+
+        const onSuppressClick = (e) => {
+          if (!rec.suppressNextClick) return;
+          e.preventDefault();
+          e.stopPropagation();
+          rec.suppressNextClick = false;
+          if (rec.suppressClickTimer) {
+            clearTimeout(rec.suppressClickTimer);
+            rec.suppressClickTimer = null;
+          }
+          if (rec.phase === 'idle') {
+            window.removeEventListener('click', onSuppressClick, true);
+          }
+        };
+
+        const armClickSuppression = () => {
+          if (rec.suppressClickTimer) {
+            clearTimeout(rec.suppressClickTimer);
+            rec.suppressClickTimer = null;
+          }
+          rec.suppressNextClick = true;
+          window.addEventListener('click', onSuppressClick, true);
+        };
+
+        const scheduleClickSuppressionRelease = () => {
+          if (rec.suppressClickTimer) clearTimeout(rec.suppressClickTimer);
+          rec.suppressClickTimer = setTimeout(() => {
+            rec.suppressNextClick = false;
+            rec.suppressClickTimer = null;
+            if (rec.phase === 'idle') {
+              window.removeEventListener('click', onSuppressClick, true);
+            }
+          }, 120);
+        };
+
+        const onContextMenu = (e) => {
+          if (rec.phase !== 'idle' || rec.ctrlHeld) {
+            e.preventDefault();
+          }
+        };
+
+        const clearNextTargetHighlight = () => {
+          editor.querySelectorAll('.tab-col-hdr.is-next-target').forEach((h) => h.classList.remove('is-next-target'));
+        };
+
+        const detachRecorderListeners = (keepClickSuppressor = false) => {
+          window.removeEventListener('pointerup', onPointerUp, true);
+          window.removeEventListener('pointercancel', onPointerCancel, true);
+          window.removeEventListener('pointerdown', onGapPointerDown, true);
+          window.removeEventListener('keydown', onGapKeyDown, true);
+          window.removeEventListener('keyup', onKeyUp, true);
+          window.removeEventListener('blur', onWindowBlur);
+          window.removeEventListener('contextmenu', onContextMenu, true);
+          if (!keepClickSuppressor) {
+            if (rec.suppressClickTimer) {
+              clearTimeout(rec.suppressClickTimer);
+              rec.suppressClickTimer = null;
+            }
+            rec.suppressNextClick = false;
+            window.removeEventListener('click', onSuppressClick, true);
+          }
+        };
+
+        const cancelRecorder = (keepClickSuppressor = false, stopAudio = true) => {
+          if (rec.rafId) {
+            cancelAnimationFrame(rec.rafId);
+            rec.rafId = null;
+          }
+          if (stopAudio) {
+            if (rec.voices.length) {
+              stopPreviewVoices(rec.voices);
+              rec.voices = [];
+            }
+            if (rec.allPreviewVoices.length) {
+              stopPreviewVoices(rec.allPreviewVoices);
+              rec.allPreviewVoices = [];
+            }
+            rec.previewVoicesByString.clear();
+          }
+          const prevCol = rec.activeCol;
+          rec.phase = 'idle';
+          rec.ctrlHeld = false;
+          rec.activeCol = -1;
+          rec.nextCol = -1;
+          detachRecorderListeners(keepClickSuppressor);
+          if (editor.isConnected) {
+            setRecStatusUI('idle');
+            clearNextTargetHighlight();
+            if (prevCol >= 0 && tab.cols[prevCol]) {
+              updateDurButtonVisual(prevCol);
+            }
+          }
+        };
+
+        const onWindowBlur = () => cancelRecorder(false, true);
+
+        const beginGapPhase = (prevCol, nextCol) => {
+          if (!editor.isConnected || !tab.cols[prevCol]) {
+            cancelRecorder(true, true);
+            return;
+          }
+          rec.phase = 'gap';
+          rec.activeCol = prevCol;
+          rec.nextCol = nextCol; // -1 when on the last step
+          rec.startMs = performance.now();
+
+          const beatMs = 60000 / this.getEffectiveBpm(song);
+          const prevHdr = editor.querySelector(`.tab-col-hdr[data-te-colhdr="${prevCol}"]`);
+          const prevGapPill = prevHdr?.querySelector('.tab-col-gap-pill');
+          const nextHdr = nextCol >= 0 ? editor.querySelector(`.tab-col-hdr[data-te-colhdr="${nextCol}"]`) : null;
+
+          if (nextCol >= 0 && tab.cols[nextCol]) {
+            this.state.tabSelectedCell.colIdx = nextCol;
+            syncInspectorInPlace(getSel().str, nextCol);
+          }
+          clearNextTargetHighlight();
+          prevHdr?.classList.add('is-recording-gap');
+          prevGapPill?.classList.add('is-recording-gap');
+          if (nextHdr) {
+            nextHdr.classList.add('is-next-target');
+            nextHdr.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' });
+          }
+
+          const tickGap = () => {
+            if (rec.phase !== 'gap' || !editor.isConnected) return;
+            const elapsed = performance.now() - rec.startMs;
+            const liveGapBeats = Math.max(0, Math.min(8, elapsed / beatMs));
+            const formatted = `+${liveGapBeats.toFixed(2)}t`;
+            if (prevGapPill) prevGapPill.textContent = formatted;
+            setRecStatusUI('gap', `⏸ Intervalo após Passo ${prevCol + 1}: ${formatted}`);
+            rec.rafId = requestAnimationFrame(tickGap);
+          };
+          rec.rafId = requestAnimationFrame(tickGap);
+
+          if (rec.triggerType === 'pointer') {
+            window.addEventListener('pointerdown', onGapPointerDown, true);
+          } else {
+            window.addEventListener('keydown', onGapKeyDown, true);
+          }
+        };
+
+        const finishNotePhase = (cancelled = false) => {
+          if (rec.phase !== 'note') return;
+          if (rec.rafId) {
+            cancelAnimationFrame(rec.rafId);
+            rec.rafId = null;
+          }
+          const muteMode = getTabMuteMode(tab);
+          // Mute preview notes on release so silence during the interval is heard naturally (unless tab is set to 'none')
+          if ((cancelled || muteMode !== 'none') && rec.voices.length) {
+            stopPreviewVoices(rec.voices);
+            rec.voices = [];
+          }
+          window.removeEventListener('pointerup', onPointerUp, true);
+          window.removeEventListener('pointercancel', onPointerCancel, true);
+
+          const ci = rec.activeCol;
+          const nextCol = ci + 1;
+          const beatMs = 60000 / this.getEffectiveBpm(song);
+
+          if (!cancelled && tab.cols[ci]) {
+            const heldMs = Math.max(45, performance.now() - rec.startMs);
+            const heldBeats = Math.round(Math.max(0.06, Math.min(8, heldMs / beatMs)) * 100) / 100;
+            tab.cols[ci].dur = heldBeats;
+            this.save();
+          }
+          if (editor.isConnected && tab.cols[ci]) {
+            updateDurButtonVisual(ci);
+          }
+
+          if (rec.triggerType === 'pointer') {
+            scheduleClickSuppressionRelease();
+          }
+
+          // While Ctrl is still held, measure the inter-note interval (gap) after this step (including on the last step)
+          if (!cancelled && rec.ctrlHeld && editor.isConnected) {
+            beginGapPhase(ci, nextCol < tab.cols.length ? nextCol : -1);
+            return;
+          }
+
+          // Otherwise end the chain cleanly and advance selection to the next step
+          cancelRecorder(rec.triggerType === 'pointer', muteMode !== 'none');
+          if (!cancelled && nextCol < tab.cols.length && editor.isConnected) {
+            this.state.tabSelectedCell.colIdx = nextCol;
+            syncInspectorInPlace(getSel().str, nextCol);
+            const nextHdr = editor.querySelector(`.tab-col-hdr[data-te-colhdr="${nextCol}"]`);
+            if (nextHdr) {
+              nextHdr.focus({ preventScroll: false });
+              nextHdr.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' });
+            }
+          }
+        };
+
+        const beginNotePhase = (ci, triggerType = 'pointer', ctrlChain = false) => {
+          if (!editor.isConnected || !tab.cols[ci]) return;
+          if (rec.rafId) {
+            cancelAnimationFrame(rec.rafId);
+            rec.rafId = null;
+          }
+          clearNextTargetHighlight();
+
+          // Fresh capture for this step clears its prior gap (a new gap will be measured on mouse release while holding Ctrl)
+          tab.cols[ci].gap = 0;
+
+          rec.phase = 'note';
+          rec.activeCol = ci;
+          rec.nextCol = ci + 1 < tab.cols.length ? ci + 1 : -1;
+          rec.triggerType = triggerType;
+          rec.ctrlHeld = Boolean(ctrlChain);
+          rec.startMs = performance.now();
+
+          const beatMs = 60000 / this.getEffectiveBpm(song);
+          const hdrEl = editor.querySelector(`.tab-col-hdr[data-te-colhdr="${ci}"]`);
+          const pillEl = hdrEl?.querySelector('.tab-col-dur-pill');
+          const gapEl = hdrEl?.querySelector('.tab-col-gap-pill');
 
           this.state.tabSelectedCell.colIdx = ci;
           syncInspectorInPlace(getSel().str, ci);
-          hdrEl.classList.add('is-recording');
+
+          if (gapEl) {
+            gapEl.textContent = '0t';
+            gapEl.classList.remove('has-gap', 'is-recording-gap');
+          }
+          if (hdrEl) {
+            hdrEl.classList.remove('has-gap', 'is-recording-gap', 'is-next-target');
+            hdrEl.classList.add('is-recording');
+            hdrEl.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' });
+          }
           pillEl?.classList.add('is-recording');
-          playColNotesPreview(ci, 2.4);
 
-          let rafId = null;
-          const tick = () => {
-            const elapsed = performance.now() - startMs;
-            const liveBeats = Math.max(0.06, Math.min(8, elapsed / beatMs));
-            if (pillEl) pillEl.textContent = `${liveBeats.toFixed(2)}t`;
-            rafId = requestAnimationFrame(tick);
-          };
-          rafId = requestAnimationFrame(tick);
-
-          const finishCapture = () => {
-            if (rafId) cancelAnimationFrame(rafId);
-            const heldMs = Math.max(55, performance.now() - startMs);
-            const heldBeats = Math.round(Math.max(0.08, Math.min(8, heldMs / beatMs)) * 100) / 100;
-            tab.cols[ci].dur = heldBeats;
-            this.save();
-            updateDurButtonVisual(ci);
-
-            // Auto-advance to the next step so the user can immediately record its duration too!
-            const nextCol = ci + 1;
-            if (nextCol < tab.cols.length) {
-              this.state.tabSelectedCell.colIdx = nextCol;
-              syncInspectorInPlace(getSel().str, nextCol);
-              const nextHdr = editor.querySelector(`.tab-col-hdr[data-te-colhdr="${nextCol}"]`);
-              if (nextHdr) {
-                nextHdr.focus({ preventScroll: false });
-                nextHdr.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' });
-              }
+          // Apply the tab's muteMode to preview voices
+          const muteMode = getTabMuteMode(tab);
+          const noteStrings = Object.keys(tab.cols[ci].notes || {}).map(Number);
+          if (noteStrings.length) {
+            if (muteMode === 'any_note') {
+              stopPreviewVoices(rec.allPreviewVoices);
+              rec.allPreviewVoices = [];
+              rec.previewVoicesByString.clear();
+            } else if (muteMode === 'same_string') {
+              noteStrings.forEach((s) => {
+                const prev = rec.previewVoicesByString.get(s);
+                if (prev && prev.length) {
+                  stopPreviewVoices(prev);
+                  prev.length = 0;
+                }
+              });
             }
+          }
+
+          const previewRes = playColNotesPreview(ci, 4.0);
+          rec.voices = previewRes.voices;
+          if (previewRes.voices.length) {
+            rec.allPreviewVoices.push(...previewRes.voices);
+            previewRes.byString.forEach((vList, s) => {
+              let existing = rec.previewVoicesByString.get(s);
+              if (!existing) {
+                existing = [];
+                rec.previewVoicesByString.set(s, existing);
+              }
+              existing.push(...vList);
+            });
+          }
+
+          const tickNote = () => {
+            if (rec.phase !== 'note' || !editor.isConnected) return;
+            const elapsed = performance.now() - rec.startMs;
+            const liveBeats = Math.max(0.06, Math.min(8, elapsed / beatMs));
+            const formatted = `${liveBeats.toFixed(2)}t`;
+            if (pillEl) pillEl.textContent = formatted;
+            setRecStatusUI('note', `● Nota (Passo ${ci + 1}): ${formatted}`);
+            rec.rafId = requestAnimationFrame(tickNote);
           };
+          rec.rafId = requestAnimationFrame(tickNote);
 
+          window.addEventListener('keyup', onKeyUp, true);
+          window.addEventListener('blur', onWindowBlur);
+          window.addEventListener('contextmenu', onContextMenu, true);
           if (triggerType === 'pointer') {
-            const onUp = () => {
-              window.removeEventListener('pointerup', onUp);
-              window.removeEventListener('pointercancel', onUp);
-              finishCapture();
-            };
-            window.addEventListener('pointerup', onUp);
-            window.addEventListener('pointercancel', onUp);
-          } else {
-            const onKeyUp = (ke) => {
-              if (ke.code !== 'Space' && ke.key !== 'Enter') return;
-              window.removeEventListener('keyup', onKeyUp);
-              finishCapture();
-            };
-            window.addEventListener('keyup', onKeyUp);
+            armClickSuppression();
+            window.addEventListener('pointerup', onPointerUp, true);
+            window.addEventListener('pointercancel', onPointerCancel, true);
           }
         };
 
-        let ctrlChainActive = false;
-        const onCtrlKeyUp = (ke) => {
-          if (ke.key === 'Control' || ke.key === 'Meta') {
-            ctrlChainActive = false;
-            window.removeEventListener('keyup', onCtrlKeyUp);
+        const commitGapAndAdvance = (triggerType, stopAfterCommit = false, minMs = 35) => {
+          if (rec.phase !== 'gap') return;
+          if (rec.rafId) {
+            cancelAnimationFrame(rec.rafId);
+            rec.rafId = null;
           }
+          window.removeEventListener('pointerdown', onGapPointerDown, true);
+          window.removeEventListener('keydown', onGapKeyDown, true);
+
+          const prevCol = rec.activeCol;
+          const nextCol = rec.nextCol;
+          const beatMs = 60000 / this.getEffectiveBpm(song);
+          const gapMs = performance.now() - rec.startMs;
+          const gapBeats = gapMs < minMs
+            ? 0
+            : Math.round(Math.max(0.04, Math.min(8, gapMs / beatMs)) * 100) / 100;
+
+          if (tab.cols[prevCol]) {
+            tab.cols[prevCol].gap = gapBeats;
+            this.save();
+            updateDurButtonVisual(prevCol);
+          }
+
+          if (stopAfterCommit || nextCol < 0 || nextCol >= tab.cols.length) {
+            cancelRecorder(true, false);
+            scheduleClickSuppressionRelease();
+            return;
+          }
+          beginNotePhase(nextCol, triggerType, true);
         };
+
+        function onPointerUp() {
+          finishNotePhase(false);
+        }
+
+        function onPointerCancel() {
+          finishNotePhase(true);
+        }
+
+        function onGapPointerDown(e) {
+          if (rec.phase !== 'gap') return;
+          if (e.button !== 0) return;
+          if (!e.ctrlKey && !e.metaKey) {
+            cancelRecorder(false, false);
+            return;
+          }
+          e.preventDefault();
+          e.stopPropagation();
+          commitGapAndAdvance('pointer', false, 35);
+        }
+
+        function onGapKeyDown(e) {
+          if (rec.phase !== 'gap') return;
+          if ((e.code === 'Space' || e.key === 'Enter') && !e.repeat) {
+            if (!e.ctrlKey && !e.metaKey) {
+              cancelRecorder(false, false);
+              return;
+            }
+            e.preventDefault();
+            e.stopPropagation();
+            commitGapAndAdvance('key', false, 35);
+          }
+        }
+
+        function onKeyUp(e) {
+          if (e.key === 'Control' || e.key === 'Meta') {
+            rec.ctrlHeld = false;
+            if (rec.phase === 'gap') {
+              // If user intentionally kept holding Ctrl after releasing mouse (>=160ms), commit that recorded interval;
+              // if they lifted Ctrl right after lifting the mouse (<160ms), end cleanly with 0 trailing pause.
+              commitGapAndAdvance(rec.triggerType, true, 160);
+            }
+            return;
+          }
+          if (rec.phase === 'note' && rec.triggerType === 'key' && (e.code === 'Space' || e.key === 'Enter')) {
+            finishNotePhase(false);
+          }
+        }
+
+        this._cleanupTabRecorder = () => cancelRecorder(false, true);
 
         editor.querySelectorAll('.tab-col-hdr').forEach((hdr) => {
           const ci = Number(hdr.dataset.teColhdr);
-          let didHoldRecord = false;
 
           hdr.addEventListener('pointerdown', (e) => {
+            if (e.button !== 0) return;
             if (e.ctrlKey || e.metaKey) {
               e.preventDefault();
-              didHoldRecord = true;
-              const targetCol = ctrlChainActive
-                ? Math.max(0, Math.min(tab.cols.length - 1, this.state.tabSelectedCell.colIdx || 0))
-                : ci;
-              const targetHdr = editor.querySelector(`.tab-col-hdr[data-te-colhdr="${targetCol}"]`) || hdr;
-              if (!ctrlChainActive) {
-                ctrlChainActive = true;
-                window.addEventListener('keyup', onCtrlKeyUp);
-              }
-              startHoldDurationCapture(targetCol, targetHdr, 'pointer');
-            } else {
-              didHoldRecord = false;
+              beginNotePhase(ci, 'pointer', true);
             }
           });
 
           hdr.addEventListener('click', (e) => {
-            if (didHoldRecord || e.ctrlKey || e.metaKey) {
-              didHoldRecord = false;
-              return;
-            }
+            if (e.ctrlKey || e.metaKey || rec.phase !== 'idle') return;
             if (e.shiftKey) {
               const prevCol = this.state.tabSelectedCell.colIdx || 0;
               this.state.tabRangeStart = Math.min(prevCol, ci) + 1;
@@ -1517,6 +1901,18 @@ export const ModComposer = {
               return;
             }
             if (!tab.cols[ci]) return;
+
+            // Clicking the interval pill cycles standard rests (0t -> +0.25t -> +0.5t -> +1t -> 0t) or zeroes a custom gap
+            const clickedGap = Boolean(e.target.closest('.tab-col-gap-pill'));
+            if (clickedGap) {
+              tab.cols[ci].gap = cycleTabGap(tab.cols[ci].gap);
+              this.state.tabSelectedCell.colIdx = ci;
+              this.save();
+              syncInspectorInPlace(getSel().str, ci);
+              updateDurButtonVisual(ci);
+              return;
+            }
+
             tab.cols[ci].dur = cycleTabDuration(tab.cols[ci].dur);
             this.state.tabSelectedCell.colIdx = ci;
             this.state.tabRangeStart = ci + 1;
@@ -1527,9 +1923,9 @@ export const ModComposer = {
           });
 
           hdr.addEventListener('keydown', (e) => {
-            if ((e.code === 'Space' || e.key === 'Enter') && !e.repeat) {
+            if ((e.code === 'Space' || e.key === 'Enter') && !e.repeat && rec.phase === 'idle') {
               e.preventDefault();
-              startHoldDurationCapture(ci, hdr, 'key');
+              beginNotePhase(ci, 'key', e.ctrlKey || e.metaKey);
             }
           });
         });

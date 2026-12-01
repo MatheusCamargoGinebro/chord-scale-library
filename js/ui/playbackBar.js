@@ -5,8 +5,25 @@
 import { AudioEngine, CHORD_CADENCES, MELODIC_CADENCES, getPresetSteps } from '../audio/audioEngine.js';
 import { RhythmEngine } from '../audio/rhythmEngine.js';
 import { Storage } from '../core/storage.js';
+import { escapeHtml, safeInt } from '../core/sanitize.js';
 import { icon } from './icons.js';
 import { renderStrumStripHTML } from './strummingEditor.js';
+
+let globalBpmSyncBound = false;
+
+function ensureGlobalBpmSync() {
+  if (globalBpmSyncBound) return;
+  globalBpmSyncBound = true;
+  RhythmEngine.subscribe((type, payload) => {
+    if (type !== 'bpm') return;
+    document.querySelectorAll('.inline-playback-wrap[data-pb-momentary="false"]').forEach((wrap) => {
+      const r = wrap.querySelector('.pb-range');
+      const n = wrap.querySelector('.pb-num');
+      if (r && document.activeElement !== r) r.value = payload;
+      if (n && document.activeElement !== n) n.value = payload;
+    });
+  });
+}
 
 export function renderPlaybackControlsHTML({
   mode = 'chord',
@@ -18,28 +35,31 @@ export function renderPlaybackControlsHTML({
   activeStep = -1,
   momentaryOnly = false,
 } = {}) {
-  const options = mode === 'chord' ? CHORD_CADENCES : MELODIC_CADENCES;
-  const steps = customSteps || (mode === 'chord' ? getPresetSteps(cadence) : null);
+  const safeMode = mode === 'melodic' ? 'melodic' : 'chord';
+  const safeBpm = safeInt(bpm, RhythmEngine.bpm || 104, 40, 220);
+  const safePrefix = escapeHtml(String(idPrefix).replace(/[^a-zA-Z0-9_-]/g, ''));
+  const options = safeMode === 'chord' ? CHORD_CADENCES : MELODIC_CADENCES;
+  const steps = customSteps || (safeMode === 'chord' ? getPresetSteps(cadence) : null);
   const humanOn = AudioEngine.humanize;
 
   return `
-    <div class="inline-playback-wrap" data-pb-mode="${mode}">
+    <div class="inline-playback-wrap" data-pb-mode="${safeMode}" data-pb-momentary="${momentaryOnly ? 'true' : 'false'}">
       <div class="inline-playback-bar">
         <div class="pb-field">
-          <label class="pb-label" for="${idPrefix}-bpm">${icon('metronome', 13)} BPM</label>
+          <label class="pb-label" for="${safePrefix}-bpm">${icon('metronome', 13)} BPM</label>
           <div class="pb-bpm-group">
-            <input type="range" id="${idPrefix}-bpm-range" class="pb-range" min="40" max="220" value="${bpm}" aria-label="Andamento em BPM">
-            <input type="number" id="${idPrefix}-bpm" class="pb-num mono-text" min="40" max="220" value="${bpm}" aria-label="Valor de BPM">
+            <input type="range" id="${safePrefix}-bpm-range" class="pb-range" min="40" max="220" value="${safeBpm}" aria-label="Andamento em BPM">
+            <input type="number" id="${safePrefix}-bpm" class="pb-num mono-text" min="40" max="220" value="${safeBpm}" aria-label="Valor de BPM">
           </div>
         </div>
         <div class="pb-field">
-          <label class="pb-label" for="${idPrefix}-cadence">${icon('sliders', 13)} Cadência</label>
-          <select id="${idPrefix}-cadence" class="select-control select-xs">
-            ${options.map((c) => `<option value="${c.id}" ${c.id === cadence ? 'selected' : ''}>${c.label}</option>`).join('')}
+          <label class="pb-label" for="${safePrefix}-cadence">${icon('sliders', 13)} Cadência</label>
+          <select id="${safePrefix}-cadence" class="select-control select-xs">
+            ${options.map((c) => `<option value="${escapeHtml(c.id)}" ${c.id === cadence ? 'selected' : ''}>${escapeHtml(c.label)}</option>`).join('')}
           </select>
         </div>
         <div class="pb-field">
-          <button type="button" id="${idPrefix}-humanize" class="btn ${humanOn ? 'btn-gold-active' : 'btn-ghost'} btn-xs pb-humanize-btn" title="Ativar micro-variações orgânicas de tempo e dinâmica para soar mais humano">
+          <button type="button" id="${safePrefix}-humanize" class="btn ${humanOn ? 'btn-gold-active' : 'btn-ghost'} btn-xs pb-humanize-btn" aria-pressed="${humanOn}" title="Ativar micro-variações orgânicas de tempo e dinâmica para soar mais humano">
             ${icon('activity', 13)}<span>Humanizar</span>
           </button>
         </div>
@@ -47,7 +67,7 @@ export function renderPlaybackControlsHTML({
       ${showStrumStrip && steps ? `
         <div class="pb-strum-row">
           <span class="pb-label" style="min-width:68px;">Levada</span>
-          ${renderStrumStripHTML(steps, { activeStep, stripId: `${idPrefix}-strum-strip` })}
+          ${renderStrumStripHTML(steps, { activeStep, stripId: `${safePrefix}-strum-strip` })}
         </div>
       ` : ''}
     </div>
@@ -55,7 +75,8 @@ export function renderPlaybackControlsHTML({
 }
 
 export function highlightStrumStep(container, idPrefix, stepIdx) {
-  const strip = container.querySelector(`#${idPrefix}-strum-strip`);
+  const safePrefix = String(idPrefix).replace(/[^a-zA-Z0-9_-]/g, '');
+  const strip = container.querySelector(`#${safePrefix}-strum-strip`);
   if (!strip) return;
   strip.querySelectorAll('.strum-cell').forEach((el) => {
     el.classList.toggle('is-now', Number(el.dataset.sstep) === stepIdx);
@@ -78,32 +99,40 @@ export function bindPlaybackControls(container, {
   onBpmChange = null,
   onCadenceChange = null,
 } = {}) {
-  const rangeEl = container.querySelector(`#${idPrefix}-bpm-range`);
-  const numEl = container.querySelector(`#${idPrefix}-bpm`);
-  const cadEl = container.querySelector(`#${idPrefix}-cadence`);
-  const humEl = container.querySelector(`#${idPrefix}-humanize`);
+  ensureGlobalBpmSync();
+  const safePrefix = String(idPrefix).replace(/[^a-zA-Z0-9_-]/g, '');
+  const rangeEl = container.querySelector(`#${safePrefix}-bpm-range`);
+  const numEl = container.querySelector(`#${safePrefix}-bpm`);
+  const cadEl = container.querySelector(`#${safePrefix}-cadence`);
+  const humEl = container.querySelector(`#${safePrefix}-humanize`);
 
-  const updateBpm = (val) => {
-    const clean = Math.max(40, Math.min(220, Math.round(Number(val) || 100)));
+  const parseBpm = (val) => {
+    const raw = String(val ?? '').trim();
+    if (!raw) return 100;
+    const n = Number(raw);
+    if (!Number.isFinite(n)) return 100;
+    return Math.max(40, Math.min(220, Math.round(n)));
+  };
+
+  const applyBpm = (val, { commit = true } = {}) => {
+    const clean = parseBpm(val);
     if (rangeEl) rangeEl.value = clean;
     if (numEl) numEl.value = clean;
     if (!momentaryOnly) {
       RhythmEngine.setBpm(clean);
-      Storage.savePrefs({ bpm: clean });
-      const dockRange = document.getElementById('studio-bpm-range');
-      const dockVal = document.getElementById('studio-bpm-val');
-      if (dockRange) dockRange.value = clean;
-      if (dockVal) dockVal.textContent = `${clean} BPM`;
+      if (commit) Storage.savePrefs({ bpm: clean });
     }
-    if (onBpmChange) onBpmChange(clean);
+    if (commit && onBpmChange) onBpmChange(clean);
   };
 
-  rangeEl?.addEventListener('input', (e) => updateBpm(e.target.value));
-  numEl?.addEventListener('change', (e) => updateBpm(e.target.value));
+  // On drag ('input'), update UI & live BPM smoothly without hammering localStorage or restarting playback every pixel
+  rangeEl?.addEventListener('input', (e) => applyBpm(e.target.value, { commit: false }));
+  rangeEl?.addEventListener('change', (e) => applyBpm(e.target.value, { commit: true }));
+  numEl?.addEventListener('change', (e) => applyBpm(e.target.value, { commit: true }));
 
   humEl?.addEventListener('click', () => {
     const on = AudioEngine.toggleHumanize();
-    Storage.savePrefs({ humanize: on });
+    if (!momentaryOnly) Storage.savePrefs({ humanize: on });
     syncAllHumanizeButtons();
   });
 
@@ -111,11 +140,11 @@ export function bindPlaybackControls(container, {
     const val = e.target.value;
     if (mode === 'chord') {
       if (!momentaryOnly) AudioEngine.setChordCadence(val);
-      const strip = container.querySelector(`#${idPrefix}-strum-strip`);
+      const strip = container.querySelector(`#${safePrefix}-strum-strip`);
       if (strip) {
         const wrapper = strip.parentElement;
         if (wrapper) {
-          wrapper.innerHTML = `<span class="pb-label" style="min-width:68px;">Levada</span>${renderStrumStripHTML(getPresetSteps(val), { stripId: `${idPrefix}-strum-strip` })}`;
+          wrapper.innerHTML = `<span class="pb-label" style="min-width:68px;">Levada</span>${renderStrumStripHTML(getPresetSteps(val), { stripId: `${safePrefix}-strum-strip` })}`;
         }
       }
     } else {

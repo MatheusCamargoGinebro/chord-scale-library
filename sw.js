@@ -1,15 +1,19 @@
 /**
- * Service Worker — Network-First with Offline Cache Fallback
- * Always serves the latest HTML/CSS/JS when online (preventing stale UI/CSS issues),
- * and falls back seamlessly to cached assets when offline.
+ * Service Worker — Network-First with Safe Offline Cache Fallback
+ * Serves fresh HTML/CSS/JS when online, matches cached assets ignoring
+ * cache-busting query strings (?v=...) when offline, and only falls back
+ * to index.html for navigation requests (never for JS/CSS/JSON).
  */
 
-const CACHE_NAME = 'chord-scale-library-v20';
+const CACHE_NAME = 'chord-scale-library-v21';
 const ASSETS = [
   './',
   './index.html',
   './manifest.json',
   './icons/icon.svg',
+  './icons/icon-192.png',
+  './icons/icon-512.png',
+  './icons/icon-maskable-512.png',
   './css/variables.css',
   './css/layout.css',
   './css/components.css',
@@ -19,6 +23,7 @@ const ASSETS = [
   './data/scales.json',
   './data/progressions.json',
   './js/app.js',
+  './js/core/sanitize.js',
   './js/core/theory.js',
   './js/core/chordEngine.js',
   './js/core/scaleEngine.js',
@@ -57,23 +62,54 @@ self.addEventListener('install', (event) => {
 
 self.addEventListener('activate', (event) => {
   event.waitUntil(
-    caches.keys().then((keys) =>
-      Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)))
-    ).then(() => self.clients.claim())
+    caches.keys()
+      .then((keys) => Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k))))
+      .then(() => self.clients.claim())
   );
 });
 
 self.addEventListener('fetch', (event) => {
-  if (event.request.method !== 'GET') return;
+  const req = event.request;
+  if (req.method !== 'GET') return;
+
+  let url;
+  try {
+    url = new URL(req.url);
+  } catch {
+    return;
+  }
+
+  // Only intercept same-origin HTTP(S) requests; leave cross-origin (e.g. Google Fonts)
+  // and extension schemes untouched so offline HTML fallbacks never pollute them.
+  if (url.origin !== self.location.origin || (url.protocol !== 'http:' && url.protocol !== 'https:')) {
+    return;
+  }
+
   event.respondWith(
-    fetch(event.request)
+    fetch(req)
       .then((res) => {
         if (res && res.status === 200 && res.type === 'basic') {
           const copy = res.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy));
+          event.waitUntil(
+            caches.open(CACHE_NAME).then((cache) => cache.put(req, copy)).catch(() => {})
+          );
         }
         return res;
       })
-      .catch(() => caches.match(event.request).then((cached) => cached || caches.match('./index.html')))
+      .catch(async () => {
+        const exact = await caches.match(req);
+        if (exact) return exact;
+        const stripped = await caches.match(req, { ignoreSearch: true });
+        if (stripped) return stripped;
+        if (req.mode === 'navigate') {
+          const shell = await caches.match('./index.html', { ignoreSearch: true });
+          if (shell) return shell;
+        }
+        return new Response('Offline', {
+          status: 503,
+          statusText: 'Service Unavailable',
+          headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+        });
+      })
   );
 });

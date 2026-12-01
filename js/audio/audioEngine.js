@@ -92,7 +92,7 @@ export function synthesizeKarplusStrongSamples(freq, sampleRate, durationSec, {
   palmMute = false,
   legato = false,
 } = {}) {
-  const safeFreq = Math.max(40, Math.min(2400, freq));
+  const safeFreq = Math.max(28, Math.min(4200, freq));
   const totalSamples = Math.max(128, Math.floor(sampleRate * durationSec));
   const out = new Float32Array(totalSamples);
 
@@ -103,8 +103,9 @@ export function synthesizeKarplusStrongSamples(freq, sampleRate, durationSec, {
   const blend = palmMute ? 0.25 : (0.36 + brightness * 0.34);
   const oneMinusBlend = 1 - blend;
 
-  // Compensate for the 2-point averaging filter phase shift so pitch is exact (< 1 cent) across all frets
-  const compensatedPeriod = (sampleRate / safeFreq) + oneMinusBlend;
+  // Compensate for both the 2-point averaging filter phase shift AND the extra palm-mute IIR group delay (~1.222 samples)
+  const pmGroupDelay = palmMute ? (0.55 / 0.45) : 0;
+  const compensatedPeriod = Math.max(8, (sampleRate / safeFreq) + oneMinusBlend - pmGroupDelay);
   const N = Math.max(8, Math.floor(compensatedPeriod));
   const frac = compensatedPeriod - N;
   const oneMinusFrac = 1 - frac;
@@ -204,7 +205,7 @@ class GuitarAudioEngine {
     this.humanize = false;
     this.humanDriftMs = 0;
     this.humanizeListeners = new Set();
-    this.activeTimers = [];
+    this.activeTimers = new Set();
     this.activeVoices = [];
     this.isLooping = false;
     this.chordCadence = 'down_up';
@@ -480,12 +481,13 @@ class GuitarAudioEngine {
 
   getTubeCurve(amount) {
     if (this.tubeCurveCache.has(amount)) return this.tubeCurveCache.get(amount);
-    const n = 512;
+    // Odd length (513) with (n - 1) divisor ensures curve[256] maps to exact x = 0 -> 0.0 (zero DC offset)
+    const n = 513;
     const curve = new Float32Array(n);
     const k = amount;
     const bias = Math.tanh(0.08 * (1 + k * 0.14));
     for (let i = 0; i < n; i++) {
-      const x = (i * 2) / n - 1;
+      const x = (i * 2) / (n - 1) - 1;
       curve[i] = Math.tanh((x + 0.08) * (1 + k * 0.14)) - bias;
     }
     this.tubeCurveCache.set(amount, curve);
@@ -549,13 +551,30 @@ class GuitarAudioEngine {
     const t = this.ctx.currentTime;
     try {
       if (voice.env) {
-        voice.env.gain.cancelScheduledValues(t);
-        voice.env.gain.setTargetAtTime(0.0001, t, fadeSec * 0.35);
+        const g = voice.env.gain;
+        if (typeof g.cancelAndHoldAtTime === 'function') {
+          g.cancelAndHoldAtTime(t);
+        } else {
+          const curVal = Math.max(0.0001, Math.min(1, g.value || 0.0001));
+          g.cancelScheduledValues(t);
+          g.setValueAtTime(curVal, t);
+        }
+        g.setTargetAtTime(0.0001, t, fadeSec * 0.35);
       }
       for (const s of voice.sources) {
         try { s.stop(t + fadeSec + 0.015); } catch {}
       }
     } catch {}
+  }
+
+  scheduleTimer(fn, delayMs) {
+    let id;
+    id = setTimeout(() => {
+      this.activeTimers.delete(id);
+      fn();
+    }, Math.max(0, Number.isFinite(delayMs) ? delayMs : 0));
+    this.activeTimers.add(id);
+    return id;
   }
 
   fadeOutAllVoices(fadeSec = 0.035) {
@@ -752,10 +771,11 @@ class GuitarAudioEngine {
       cursorSec = Math.max(bendStartSec + 0.03, bendEndSec);
     } else if (tech === 'r') {
       const centsDelta = Number.isFinite(bendSemitones) ? Math.max(50, Math.min(500, bendSemitones * 100)) : 200;
-      const relEndSec = Math.min(0.16, dur * 0.5);
-      detuneParam.setValueAtTime(baseCents + centsDelta, now);
-      detuneParam.linearRampToValueAtTime(baseCents, now + relEndSec);
-      cursorSec = relEndSec;
+      const relStartSec = cursorSec > 0 ? cursorSec + 0.005 : 0;
+      const relEndSec = Math.min(dur, relStartSec + Math.min(0.16, dur * 0.5));
+      detuneParam.setValueAtTime(baseCents + centsDelta, now + relStartSec);
+      detuneParam.linearRampToValueAtTime(baseCents, now + Math.max(relStartSec + 0.025, relEndSec));
+      cursorSec = Math.max(relStartSec + 0.025, relEndSec);
     } else if (tech === 'tr') {
       const stepCents = Math.max(100, Math.min(500, Math.abs(trillSemitones || 2) * 100));
       const stepSec = 0.055;
@@ -770,9 +790,9 @@ class GuitarAudioEngine {
     }
 
     // Stage 3: Composable Exit Slide Out (e.g., /7(9)\, 10~~\, 15/17\, 8/--, 13\-)
-    if (exitSlide === 'down' || exitSlide === 'up') {
-      const slideStartSec = Math.max(cursorSec + 0.03, Math.min(dur * 0.65, Math.max(0.06, dur - 0.14)));
-      const slideEndSec = Math.max(slideStartSec + 0.04, dur);
+    if ((exitSlide === 'down' || exitSlide === 'up') && dur > 0.08) {
+      const slideStartSec = Math.min(dur - 0.03, Math.max(cursorSec + 0.02, Math.min(dur * 0.65, Math.max(0.05, dur - 0.14))));
+      const slideEndSec = Math.max(slideStartSec + 0.03, dur);
       const slideDelta = exitSlide === 'up' ? 400 : -400;
       detuneParam.setValueAtTime(endCents, now + slideStartSec);
       detuneParam.linearRampToValueAtTime(endCents + slideDelta, now + slideEndSec);
@@ -833,12 +853,19 @@ class GuitarAudioEngine {
       trillSemitones,
     });
 
-    // Lightweight Chorus doubling voice (no extra filters — shares toneBusInput!)
+    // Lightweight Chorus doubling voice (also receives full articulation so bends/slides stay in tune!)
     if (preset.chorus) {
       const src2 = ctx.createBufferSource();
       src2.buffer = buffer;
       src2.playbackRate.setValueAtTime(playbackRate, now);
-      src2.detune.setValueAtTime(humanDetune + 10, now);
+      this.applyArticulationToDetune(ctx, src2.detune, humanDetune + 10, tech, now + 0.011, actualDur, sources, extras, {
+        entry,
+        bendSemitones,
+        slideSemitones,
+        exitSlide,
+        vib,
+        trillSemitones,
+      });
       const g2 = ctx.createGain();
       g2.gain.value = 0.48;
       src2.connect(g2);
@@ -879,6 +906,7 @@ class GuitarAudioEngine {
     trillSemitones = 2,
     strictDuration = false,
   } = {}) {
+    const safeVel = Math.max(0.02, Math.min(1.5, Number(velocity) || 0.8));
     const freq = Theory.midiToFreq(midi);
     const dur = strictDuration
       ? Math.max(0.06, Math.min(duration, 4.0))
@@ -887,31 +915,41 @@ class GuitarAudioEngine {
     env.connect(this.synthBusInput);
 
     const sources = [];
+    const pitchedOscs = []; // { osc, baseDetune }
     const cleanupNodes = [env];
 
-    const finalize = (primaryOsc, stopAt) => {
-      if (((tech && tech !== 'pm' && tech !== 'g') || entry || vib || exitSlide) && primaryOsc.detune) {
-        this.applyArticulationToDetune(ctx, primaryOsc.detune, 0, tech, now, dur, sources, cleanupNodes, {
-          entry,
-          bendSemitones,
-          slideSemitones,
-          exitSlide,
-          vib,
-          trillSemitones,
-        });
+    const finalize = (primaryOsc, stopAt, effDur = dur) => {
+      const hasArticulation = Boolean((tech && tech !== 'pm' && tech !== 'g') || entry || vib || exitSlide);
+      const lfoSources = [];
+      if (hasArticulation) {
+        const targets = pitchedOscs.length ? pitchedOscs : [{ osc: primaryOsc, baseDetune: 0 }];
+        for (const t of targets) {
+          if (t.osc && t.osc.detune) {
+            this.applyArticulationToDetune(ctx, t.osc.detune, t.baseDetune || 0, tech, now, effDur, lfoSources, cleanupNodes, {
+              entry,
+              bendSemitones,
+              slideSemitones,
+              exitSlide,
+              vib,
+              trillSemitones,
+            });
+          }
+        }
       }
-      const voice = { env, sources, released: false };
-      this.registerVoice(voice);
-      primaryOsc.onended = () => {
-        this.unregisterVoice(voice);
-        for (const n of cleanupNodes) { try { n.disconnect(); } catch {} }
-      };
+      // Start only unstarted tone/mod oscillators; lfoSources (vibOsc) were already started by applyArticulationToDetune
       for (const o of sources) {
         try {
           o.start(now);
           o.stop(stopAt);
         } catch {}
       }
+      const allSources = [...sources, ...lfoSources];
+      const voice = { env, sources: allSources, released: false };
+      this.registerVoice(voice);
+      primaryOsc.onended = () => {
+        this.unregisterVoice(voice);
+        for (const n of cleanupNodes) { try { n.disconnect(); } catch {} }
+      };
       return voice;
     };
 
@@ -940,17 +978,18 @@ class GuitarAudioEngine {
       body2.connect(body2Gain);
       body2Gain.connect(env);
 
-      const peak = 0.28 * velocity;
+      const peak = 0.28 * safeVel;
       const atk = Math.min(legato ? 0.024 : 0.006, dur * 0.2);
       const midT = Math.min(0.25, dur * 0.5);
       env.gain.setValueAtTime(0.0001, now);
       env.gain.linearRampToValueAtTime(peak, now + atk);
-      env.gain.exponentialRampToValueAtTime(peak * 0.45, now + Math.max(atk + 0.01, midT));
+      env.gain.exponentialRampToValueAtTime(Math.max(0.0008, peak * 0.45), now + Math.max(atk + 0.01, midT));
       env.gain.exponentialRampToValueAtTime(0.0008, now + dur);
 
       sources.push(carrier, mod, body2);
+      pitchedOscs.push({ osc: carrier, baseDetune: 0 }, { osc: mod, baseDetune: 0 }, { osc: body2, baseDetune: 0 });
       cleanupNodes.push(modGain, body2Gain);
-      return finalize(carrier, now + dur + 0.04);
+      return finalize(carrier, now + dur + 0.04, dur);
     }
 
     if (preset.engine === 'analog_pad') {
@@ -964,7 +1003,6 @@ class GuitarAudioEngine {
       filter.connect(env);
       cleanupNodes.push(filter);
 
-      // 2 detuned saws (rich analog warmth with 33% less CPU than 3 saws)
       [-8, 8].forEach((dt) => {
         const o = ctx.createOscillator();
         o.type = 'sawtooth';
@@ -975,18 +1013,19 @@ class GuitarAudioEngine {
         o.connect(g);
         g.connect(filter);
         sources.push(o);
+        pitchedOscs.push({ osc: o, baseDetune: dt });
         cleanupNodes.push(g);
       });
 
-      const peak = 0.20 * velocity;
+      const peak = 0.20 * safeVel;
       const atk = Math.min(palmMute ? 0.015 : 0.12, dur * 0.35);
       const holdT = Math.max(atk + 0.02, dur * 0.72);
       env.gain.setValueAtTime(0.0001, now);
       env.gain.linearRampToValueAtTime(peak, now + atk);
-      env.gain.setValueAtTime(peak * 0.85, now + holdT);
+      env.gain.linearRampToValueAtTime(peak * 0.85, now + holdT);
       env.gain.exponentialRampToValueAtTime(0.0008, now + dur + 0.04);
 
-      return finalize(sources[0], now + dur + 0.06);
+      return finalize(sources[0], now + dur + 0.06, dur);
     }
 
     if (preset.engine === 'synth_pluck') {
@@ -1006,14 +1045,15 @@ class GuitarAudioEngine {
       o1.connect(filter); o2.connect(g2); g2.connect(filter);
       filter.connect(env);
 
-      const peak = 0.24 * velocity;
+      const peak = 0.24 * safeVel;
       env.gain.setValueAtTime(0.0001, now);
       env.gain.linearRampToValueAtTime(peak, now + 0.005);
       env.gain.exponentialRampToValueAtTime(0.0008, now + pluckDur);
 
       sources.push(o1, o2);
+      pitchedOscs.push({ osc: o1, baseDetune: 0 }, { osc: o2, baseDetune: 7 });
       cleanupNodes.push(filter, g2);
-      return finalize(o1, now + pluckDur + 0.04);
+      return finalize(o1, now + pluckDur + 0.04, pluckDur);
     }
 
     if (preset.engine === 'fm_bell') {
@@ -1026,18 +1066,18 @@ class GuitarAudioEngine {
       modG.gain.exponentialRampToValueAtTime(1, now + Math.min(1.0, dur));
 
       mod.connect(modG); modG.connect(car.frequency); car.connect(env);
-      const peak = 0.25 * velocity;
+      const peak = 0.25 * safeVel;
       env.gain.setValueAtTime(0.0001, now);
       env.gain.linearRampToValueAtTime(peak, now + 0.005);
       env.gain.exponentialRampToValueAtTime(0.0008, now + dur);
 
       sources.push(car, mod);
+      pitchedOscs.push({ osc: car, baseDetune: 0 }, { osc: mod, baseDetune: 0 });
       cleanupNodes.push(modG);
-      return finalize(car, now + dur + 0.04);
+      return finalize(car, now + dur + 0.04, dur);
     }
 
     if (preset.engine === 'organ_b3') {
-      // Hammond B3 additive drawbars (4 core drawbars for rich organ tone at low CPU)
       const drawbars = [
         { mult: 0.5, gain: 0.28 },
         { mult: 1.0, gain: 0.44 },
@@ -1056,17 +1096,18 @@ class GuitarAudioEngine {
         const g = ctx.createGain(); g.gain.value = db.gain;
         o.connect(g); g.connect(lp);
         sources.push(o);
+        pitchedOscs.push({ osc: o, baseDetune: 0 });
         cleanupNodes.push(g);
       });
 
-      const peak = 0.24 * velocity;
+      const peak = 0.24 * safeVel;
       const holdT = Math.max(0.015, dur - Math.min(0.08, dur * 0.35));
       env.gain.setValueAtTime(0.0001, now);
       env.gain.linearRampToValueAtTime(peak, now + 0.012);
-      env.gain.setValueAtTime(peak * 0.9, now + holdT);
+      env.gain.linearRampToValueAtTime(peak * 0.9, now + holdT);
       env.gain.exponentialRampToValueAtTime(0.0008, now + dur);
 
-      return finalize(sources[0], now + dur + 0.04);
+      return finalize(sources[0], now + dur + 0.04, dur);
     }
 
     if (preset.engine === 'lofi_keys') {
@@ -1089,17 +1130,18 @@ class GuitarAudioEngine {
       o1.connect(tapeFilter); o2.connect(g2); g2.connect(tapeFilter);
       tapeFilter.connect(env);
 
-      const peak = 0.28 * velocity;
+      const peak = 0.28 * safeVel;
       const atk = Math.min(0.020, dur * 0.25);
       const midT = Math.max(atk + 0.01, Math.min(0.35, dur * 0.5));
       env.gain.setValueAtTime(0.0001, now);
       env.gain.linearRampToValueAtTime(peak, now + atk);
-      env.gain.exponentialRampToValueAtTime(peak * 0.55, now + midT);
+      env.gain.exponentialRampToValueAtTime(Math.max(0.0008, peak * 0.55), now + midT);
       env.gain.exponentialRampToValueAtTime(0.0008, now + dur);
 
       sources.push(o1, o2, wow);
+      pitchedOscs.push({ osc: o1, baseDetune: 0 }, { osc: o2, baseDetune: 0 });
       cleanupNodes.push(wowG, g2, tapeFilter);
-      return finalize(o1, now + dur + 0.04);
+      return finalize(o1, now + dur + 0.04, dur);
     }
 
     // 8-Bit Chiptune (Retro NES Pulse/Square wave)
@@ -1113,24 +1155,27 @@ class GuitarAudioEngine {
     bitFilter.connect(env);
 
     const chipDur = Math.min(dur, 0.85);
-    const peak = 0.15 * velocity;
+    const peak = 0.15 * safeVel;
     env.gain.setValueAtTime(0.0001, now);
     env.gain.linearRampToValueAtTime(peak, now + 0.005);
-    env.gain.exponentialRampToValueAtTime(peak * 0.5, now + Math.min(0.14, chipDur * 0.5));
+    env.gain.exponentialRampToValueAtTime(Math.max(0.0008, peak * 0.5), now + Math.min(0.14, chipDur * 0.5));
     env.gain.exponentialRampToValueAtTime(0.0008, now + chipDur);
 
     sources.push(sq);
+    pitchedOscs.push({ osc: sq, baseDetune: 0 });
     cleanupNodes.push(bitFilter);
-    return finalize(sq, now + chipDur + 0.04);
+    return finalize(sq, now + chipDur + 0.04, chipDur);
   }
 
   /**
    * Percussive muted guitar chuck ("X") sound — uses pre-cached buffer (zero allocation).
    */
-  playPercussiveMute() {
+  playPercussiveMute({ absTime = null, delaySec = 0 } = {}) {
     if (this.muted) return;
     const ctx = this.ensureContext();
-    const now = ctx.currentTime + SCHEDULE_LOOKAHEAD_SEC;
+    const now = absTime !== null
+      ? Math.max(ctx.currentTime + 0.004, absTime + Math.max(0, delaySec))
+      : ctx.currentTime + SCHEDULE_LOOKAHEAD_SEC + Math.max(0, delaySec);
     const src = ctx.createBufferSource();
     src.buffer = this.muteNoiseBuffer;
     const filter = ctx.createBiquadFilter();
@@ -1142,24 +1187,23 @@ class GuitarAudioEngine {
     gain.gain.exponentialRampToValueAtTime(0.001, now + 0.055);
     src.connect(filter);
     filter.connect(gain);
-    gain.connect(this.dryGain);
+    gain.connect(this.toneBusInput || this.dryGain);
     src.onended = () => {
       try { filter.disconnect(); gain.disconnect(); } catch {}
     };
     src.start(now);
   }
 
-  playChord(midis, { strumMs = 30, direction = 'down', duration = 2.0, arpeggiate = false, palmMute = false } = {}) {
-    const valid = midis.filter((m) => m !== null && m !== undefined);
+  playChord(midis, { strumMs = 30, direction = 'down', duration = 2.0, arpeggiate = false, palmMute = false, delaySec = 0 } = {}) {
+    const valid = (Array.isArray(midis) ? midis : []).filter((m) => m !== null && m !== undefined && Number.isFinite(Number(m)));
     if (!valid.length || this.muted) return;
     const ctx = this.ensureContext();
     const ordered = direction === 'up' ? valid.slice().reverse() : valid.slice();
     const effStrum = arpeggiate ? 120 : this.getHumanizeStrumMs(strumMs);
     const stepSec = effStrum / 1000;
-    // Capture ONE single audio clock anchor BEFORE the loop so all strings stay strictly in time
-    const baseTime = ctx.currentTime + SCHEDULE_LOOKAHEAD_SEC;
+    const baseTime = ctx.currentTime + SCHEDULE_LOOKAHEAD_SEC + Math.max(0, Number(delaySec) || 0);
     ordered.forEach((m, i) => {
-      this.playNote(m, duration, i * stepSec, 0.84 - i * 0.03, { palmMute, absTime: baseTime });
+      this.playNote(Number(m), duration, i * stepSec, 0.84 - i * 0.03, { palmMute, absTime: baseTime });
     });
   }
 
@@ -1186,24 +1230,24 @@ class GuitarAudioEngine {
    * Returns total nominal duration in milliseconds.
    */
   scheduleChordBar(midis, { bpm = 104, cadence = this.chordCadence, customSteps = null, baseDelayMs = 0, sessionId = this.playbackSessionId, onBeatStep = null } = {}) {
-    const valid = midis.filter((m) => m !== null && m !== undefined);
+    const safeBpm = Math.max(30, Math.min(260, Number(bpm) || 104));
+    const valid = (Array.isArray(midis) ? midis : []).filter((m) => m !== null && m !== undefined && Number.isFinite(Number(m)));
     const steps = Array.isArray(customSteps) && customSteps.length >= 1
       ? customSteps
       : getPresetSteps(cadence);
 
-    const eighthMs = (60000 / bpm) / 2;
+    const eighthMs = (60000 / safeBpm) / 2;
     const eighthSec = eighthMs / 1000;
     if (!valid.length) return steps.length * eighthMs;
 
     steps.forEach((stroke, sIdx) => {
       const humanOffset = this.getHumanizeDelayMs(eighthMs);
       const fireMs = Math.max(0, baseDelayMs + sIdx * eighthMs + humanOffset);
-      const t = setTimeout(() => {
+      this.scheduleTimer(() => {
         if (sessionId !== this.playbackSessionId) return;
         this.triggerStroke(valid, stroke, sIdx, eighthSec);
         if (onBeatStep) onBeatStep(sIdx, Math.floor(sIdx / 2), eighthMs);
       }, fireMs);
-      this.activeTimers.push(t);
     });
 
     return steps.length * eighthMs;
@@ -1211,21 +1255,26 @@ class GuitarAudioEngine {
 
   /**
    * Schedules a Guitar Tablature / Riff block with per-column durations, silent intervals (gaps),
-   * per-tab muteMode ('same_string' | 'any_note' | 'none') & articulations
-   * (hammer-on, pull-off, tap, palm mute, slide in/out, bend, vibrato, dead note).
-   * Returns total nominal duration in milliseconds.
+   * per-tab muteMode ('same_string' | 'any_note' | 'none') & articulations.
+   * Accepts an optional shared `voiceState` so muteMode carries cleanly across loop/bar boundaries.
    */
-  scheduleTabBar(tab, tuning = Theory.getTuning(), { bpm = 104, baseDelayMs = 0, sessionId = this.playbackSessionId, onCol = null } = {}) {
+  scheduleTabBar(tab, tuning = Theory.getTuning(), { bpm = 104, baseDelayMs = 0, sessionId = this.playbackSessionId, onCol = null, voiceState = null } = {}) {
+    const safeBpm = Math.max(30, Math.min(260, Number(bpm) || 104));
     const cols = tab?.cols || [];
-    const beatMs = 60000 / bpm;
+    const beatMs = 60000 / safeBpm;
     if (!cols.length) return beatMs * 2;
 
     const strCount = tuning.strings || tuning.midi.length;
     const muteMode = tab?.muteMode === 'any_note' || tab?.muteMode === 'none' ? tab.muteMode : 'same_string';
 
-    // Track ringing voices within this tab playback pass for per-tab mute rules
-    const activeVoicesByString = new Map();
-    const allTabVoices = [];
+    const state = voiceState || { activeVoicesByString: new Map(), allTabVoices: [] };
+    const { activeVoicesByString, allTabVoices } = state;
+
+    const parseOptNum = (val) => {
+      if (val === null || val === undefined || val === '') return null;
+      const n = Number(val);
+      return Number.isFinite(n) ? n : null;
+    };
 
     const releaseList = (list, fadeSec = 0.022) => {
       if (!list || !list.length) return;
@@ -1257,16 +1306,15 @@ class GuitarAudioEngine {
       const humanOffset = this.getHumanizeDelayMs(colMs + gapMs);
       const fireMs = Math.max(0, baseDelayMs + stepStartMs + humanOffset);
 
-      const t = setTimeout(() => {
+      this.scheduleTimer(() => {
         if (sessionId !== this.playbackSessionId) return;
         const notesMap = col.notes || {};
         const entries = Object.entries(notesMap)
           .map(([sKey, val]) => ({ vStr: Number(sKey), val }))
           .filter((e) => e.vStr >= 0 && e.vStr < strCount && e.val !== null && e.val !== undefined)
-          .sort((a, b) => b.vStr - a.vStr); // Low string -> high string natural pluck order
+          .sort((a, b) => b.vStr - a.vStr);
 
         if (entries.length) {
-          // Apply tab-level muting policy to voices still ringing from previous steps
           if (muteMode === 'any_note') {
             muteAllTabVoices(0.022);
           } else if (muteMode === 'same_string') {
@@ -1278,40 +1326,43 @@ class GuitarAudioEngine {
           entries.forEach((entry, idx) => {
             const noteObj = typeof entry.val === 'object' ? entry.val : { fret: entry.val, tech: '' };
             const { fret, tech = '', entry: entryArt = '', bendTo, bendFrom, slideFrom, exitSlide = '', vib = 0, trillTo } = noteObj;
+            const spreadSec = entries.length > 1 ? idx * 0.011 : 0;
             if (fret === 'x' || fret === 'X') {
-              this.playPercussiveMute();
+              this.playPercussiveMute({ absTime: baseTime, delaySec: spreadSec });
               return;
             }
-            const fretNum = Number(fret);
-            if (!Number.isFinite(fretNum) || fretNum < 0) return;
+            const fretNum = parseOptNum(fret);
+            if (fretNum === null || fretNum < 0) return;
             const openMidi = tuning.midi[strCount - 1 - entry.vStr];
             if (openMidi === undefined) return;
             const midi = openMidi + fretNum;
-            const spreadSec = entries.length > 1 ? idx * 0.011 : 0;
+
+            const bendToNum = parseOptNum(bendTo);
+            const bendFromNum = parseOptNum(bendFrom);
+            const slideFromNum = parseOptNum(slideFrom);
+            const trillToNum = parseOptNum(trillTo);
+
             let bendSemitones = null;
-            if (tech === 'b' && Number.isFinite(Number(bendTo))) bendSemitones = Math.max(0.5, Number(bendTo) - fretNum);
-            else if (tech === 'r' && Number.isFinite(Number(bendFrom))) bendSemitones = Math.max(0.5, Number(bendFrom) - fretNum);
-            const slideSemitones = Number.isFinite(Number(slideFrom)) ? Math.abs(fretNum - Number(slideFrom)) : null;
-            const trillSemitones = Number.isFinite(Number(trillTo)) ? Math.max(1, Math.abs(Number(trillTo) - fretNum)) : 2;
+            if (tech === 'b' && bendToNum !== null) bendSemitones = Math.max(0.5, bendToNum - fretNum);
+            else if (tech === 'r' && bendFromNum !== null) bendSemitones = Math.max(0.5, bendFromNum - fretNum);
+            const slideSemitones = slideFromNum !== null ? Math.abs(fretNum - slideFromNum) : null;
+            const trillSemitones = trillToNum !== null ? Math.max(1, Math.abs(trillToNum - fretNum)) : 2;
 
             const isMutedTech = tech === 'pm' || tech === 'g';
             let noteDurSec;
             let strictDur = false;
 
             if (muteMode === 'none') {
-              // Never auto-mute unless the note itself has a muting technique (PM / ghost)
               strictDur = false;
               noteDurSec = isMutedTech
                 ? Math.max(0.14, colSec)
                 : Math.max(1.85, colSec + gapSec + 0.35);
             } else if (muteMode === 'any_note') {
-              // Monophonic/clean mute: gate strictly on gap, and next note also mutes all prior voices
               strictDur = hasGap;
               noteDurSec = hasGap
                 ? Math.max(0.06, colSec)
                 : Math.max(0.22, colSec * 1.25);
             } else {
-              // 'same_string': gate cleanly when user recorded an explicit gap; otherwise ring out naturally until muted by same string
               strictDur = hasGap;
               noteDurSec = hasGap
                 ? Math.max(0.06, colSec)
@@ -1345,16 +1396,16 @@ class GuitarAudioEngine {
         }
         if (onCol) onCol(colIdx, Math.floor((stepStartMs / beatMs) % 4), colMs);
       }, fireMs);
-      this.activeTimers.push(t);
 
-      // Clear active column highlight during the silent interval (gap) after the note finishes
-      if (hasGap && onCol) {
-        const silenceStartMs = Math.max(fireMs + 20, fireMs + colMs);
-        const gapTimer = setTimeout(() => {
-          if (sessionId !== this.playbackSessionId) return;
-          onCol(-1, Math.floor(((stepStartMs + colMs) / beatMs) % 4), gapMs);
-        }, silenceStartMs);
-        this.activeTimers.push(gapTimer);
+      if (hasGap && onCol && gapMs > 12) {
+        const nextColStartMs = baseDelayMs + stepStartMs + colMs + gapMs;
+        const silenceStartMs = Math.min(nextColStartMs - 10, fireMs + colMs);
+        if (silenceStartMs > fireMs + 5) {
+          this.scheduleTimer(() => {
+            if (sessionId !== this.playbackSessionId) return;
+            onCol(-1, Math.floor(((stepStartMs + colMs) / beatMs) % 4), gapMs);
+          }, silenceStartMs);
+        }
       }
 
       cursorMs += colMs + gapMs;
@@ -1367,16 +1418,16 @@ class GuitarAudioEngine {
     this.stopSequence();
     if (!tab || !tab.cols || !tab.cols.length) return;
     const sessionId = this.playbackSessionId;
+    const sharedVoiceState = { activeVoicesByString: new Map(), allTabVoices: [] };
 
     const runPass = () => {
       if (sessionId !== this.playbackSessionId) return;
-      const totalMs = this.scheduleTabBar(tab, tuning, { bpm, baseDelayMs: 0, sessionId, onCol });
-      const endT = setTimeout(() => {
+      const totalMs = this.scheduleTabBar(tab, tuning, { bpm, baseDelayMs: 0, sessionId, onCol, voiceState: sharedVoiceState });
+      this.scheduleTimer(() => {
         if (sessionId !== this.playbackSessionId) return;
         if (this.isLooping && loop) runPass();
         else if (onEnd) onEnd();
-      }, totalMs + 40);
-      this.activeTimers.push(endT);
+      }, totalMs);
     };
     this.isLooping = loop;
     runPass();
@@ -1389,12 +1440,11 @@ class GuitarAudioEngine {
     const runPass = () => {
       if (sessionId !== this.playbackSessionId) return;
       const barMs = this.scheduleChordBar(midis, { bpm, cadence, customSteps, baseDelayMs: 0, sessionId, onBeatStep });
-      const endT = setTimeout(() => {
+      this.scheduleTimer(() => {
         if (sessionId !== this.playbackSessionId) return;
         if (this.isLooping && loop) runPass();
         else if (onEnd) onEnd();
       }, barMs);
-      this.activeTimers.push(endT);
     };
     this.isLooping = loop;
     runPass();
@@ -1403,6 +1453,7 @@ class GuitarAudioEngine {
   playSequence(midis, { bpm = 120, subdivision = 2, cadence = this.melodicCadence, loop = false, onStep = null, onEnd = null } = {}) {
     this.stopSequence();
     if (!midis || !midis.length) return;
+    const safeBpm = Math.max(30, Math.min(260, Number(bpm) || 120));
     const sessionId = this.playbackSessionId;
 
     let seq = midis.slice();
@@ -1413,31 +1464,29 @@ class GuitarAudioEngine {
     } else if (cadence === 'alternate_thirds' && midis.length >= 3) {
       seq = [];
       for (let i = 0; i < midis.length - 2; i++) seq.push(midis[i], midis[i + 2]);
-      seq.push(midis[midis.length - 1]);
+      seq.push(midis[midis.length - 2], midis[midis.length - 1]);
     }
 
     const palmMute = cadence === 'palm_mute';
     const legato = cadence === 'legato';
-    const stepMs = (60000 / bpm) / subdivision;
+    const stepMs = (60000 / safeBpm) / Math.max(1, Number(subdivision) || 2);
 
     const runPass = () => {
       if (sessionId !== this.playbackSessionId) return;
       seq.forEach((midi, idx) => {
         const humanOffset = this.getHumanizeDelayMs(stepMs);
-        const t = setTimeout(() => {
+        this.scheduleTimer(() => {
           if (sessionId !== this.playbackSessionId) return;
           this.playNote(midi, Math.max(0.45, (stepMs / 1000) * (legato ? 2.2 : 1.7)), 0, 0.85, { palmMute, legato });
           if (onStep) onStep(midi, idx);
         }, Math.max(0, idx * stepMs + humanOffset));
-        this.activeTimers.push(t);
       });
 
-      const endTimer = setTimeout(() => {
+      this.scheduleTimer(() => {
         if (sessionId !== this.playbackSessionId) return;
         if (this.isLooping && loop) runPass();
         else if (onEnd) onEnd();
-      }, seq.length * stepMs + 80);
-      this.activeTimers.push(endTimer);
+      }, seq.length * stepMs);
     };
 
     this.isLooping = loop;
@@ -1449,23 +1498,26 @@ class GuitarAudioEngine {
    */
   playProgression(chordItems, { bpm = 104, cadence = this.chordCadence, loop = false, onChord = null, onBeatStep = null, onTabCol = null, onEnd = null } = {}) {
     this.stopSequence();
-    if (!chordItems || !chordItems.length) return;
+    if (!Array.isArray(chordItems) || !chordItems.length) return;
 
     const sessionId = this.playbackSessionId;
+    const sharedTabVoiceState = { activeVoicesByString: new Map(), allTabVoices: [] };
 
     const runPass = () => {
       if (sessionId !== this.playbackSessionId) return;
       let cursorMs = 0;
 
       chordItems.forEach((item, idx) => {
+        if (!item) return;
         const offset = cursorMs;
         let itemDurMs = 0;
 
-        if (item && item.kind === 'tab') {
+        if (item.kind === 'tab') {
           itemDurMs = this.scheduleTabBar(item.tab, item.tuning || Theory.getTuning(), {
             bpm,
             baseDelayMs: offset,
             sessionId,
+            voiceState: sharedTabVoiceState,
             onCol: (colIdx, beatIdx, colMs) => {
               if (onTabCol) onTabCol(idx, colIdx, beatIdx, colMs);
               if (onBeatStep) onBeatStep(idx, colIdx, beatIdx, colMs);
@@ -1473,7 +1525,7 @@ class GuitarAudioEngine {
           });
           cursorMs += itemDurMs;
         } else {
-          const midis = Array.isArray(item) ? item : item.midis;
+          const midis = Array.isArray(item) ? item : (Array.isArray(item.midis) ? item.midis : []);
           const customSteps = Array.isArray(item) ? null : item.customSteps;
           const chordCadence = Array.isArray(item) ? cadence : (item.cadence || cadence);
           itemDurMs = this.scheduleChordBar(midis, {
@@ -1489,19 +1541,17 @@ class GuitarAudioEngine {
           cursorMs += itemDurMs;
         }
 
-        const notifyT = setTimeout(() => {
+        this.scheduleTimer(() => {
           if (sessionId !== this.playbackSessionId) return;
           if (onChord) onChord(idx, itemDurMs);
         }, offset);
-        this.activeTimers.push(notifyT);
       });
 
-      const endTimer = setTimeout(() => {
+      this.scheduleTimer(() => {
         if (sessionId !== this.playbackSessionId) return;
         if (this.isLooping && loop) runPass();
         else if (onEnd) onEnd();
       }, cursorMs);
-      this.activeTimers.push(endTimer);
     };
 
     this.isLooping = loop;
@@ -1512,7 +1562,7 @@ class GuitarAudioEngine {
     this.playbackSessionId++;
     this.isLooping = false;
     this.activeTimers.forEach((id) => clearTimeout(id));
-    this.activeTimers = [];
+    this.activeTimers.clear();
     this.fadeOutAllVoices(0.035);
   }
 }

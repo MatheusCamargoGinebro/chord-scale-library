@@ -1,8 +1,10 @@
 /**
  * Persistent LocalStorage Manager
  * Handles Favorites, Quiz History/Stats, Composer Songs,
- * Fretboard Heatmap counts, and User Preferences.
+ * Fretboard Heatmap counts, and User Preferences with schema validation.
  */
+
+import { isPlainObject } from './sanitize.js';
 
 const KEYS = {
   FAVORITES: 'csl_favorites_v1',
@@ -12,10 +14,24 @@ const KEYS = {
   PREFS: 'csl_prefs_v1',
 };
 
-function safeRead(key, fallback) {
+const ALLOWED_FAV_CATEGORIES = new Set(['chords', 'scales', 'progressions', 'shapes']);
+
+const DEFAULT_PREFS = {
+  theme: 'dark',
+  tuning: 'standard',
+  guitarTone: 'acoustic',
+  bpm: 100,
+  leftHanded: false,
+  humanize: false,
+};
+
+function safeRead(key, fallback, expectArray = false) {
   try {
     const raw = localStorage.getItem(key);
-    return raw ? JSON.parse(raw) : fallback;
+    if (raw === null) return fallback;
+    const parsed = JSON.parse(raw);
+    if (expectArray) return Array.isArray(parsed) ? parsed : fallback;
+    return isPlainObject(parsed) ? parsed : fallback;
   } catch {
     return fallback;
   }
@@ -24,47 +40,46 @@ function safeRead(key, fallback) {
 function safeWrite(key, value) {
   try {
     localStorage.setItem(key, JSON.stringify(value));
+    return true;
   } catch {
-    // Storage quota fallback
+    return false;
   }
 }
 
 export const Storage = {
   // --- Preferences ---
   getPrefs() {
-    return safeRead(KEYS.PREFS, {
-      theme: 'dark',
-      tuning: 'standard',
-      guitarTone: 'acoustic',
-      bpm: 100,
-    });
+    const saved = safeRead(KEYS.PREFS, null);
+    return { ...DEFAULT_PREFS, ...(saved || {}) };
   },
 
   savePrefs(partial) {
-    const merged = { ...this.getPrefs(), ...partial };
+    const merged = { ...this.getPrefs(), ...(isPlainObject(partial) ? partial : {}) };
     safeWrite(KEYS.PREFS, merged);
     return merged;
   },
 
   // --- Favorites (chords, scales, progressions, shapes) ---
   getFavorites() {
-    return safeRead(KEYS.FAVORITES, {
-      chords: [],
-      scales: [],
-      progressions: [],
-      shapes: [],
-    });
+    const saved = safeRead(KEYS.FAVORITES, null) || {};
+    return {
+      chords: Array.isArray(saved.chords) ? saved.chords : [],
+      scales: Array.isArray(saved.scales) ? saved.scales : [],
+      progressions: Array.isArray(saved.progressions) ? saved.progressions : [],
+      shapes: Array.isArray(saved.shapes) ? saved.shapes : [],
+    };
   },
 
   isFavorite(category, id) {
+    if (!ALLOWED_FAV_CATEGORIES.has(category)) return false;
     const favs = this.getFavorites();
-    return (favs[category] || []).some((item) => item.id === id);
+    return favs[category].some((item) => item && item.id === id);
   },
 
   toggleFavorite(category, item) {
+    if (!ALLOWED_FAV_CATEGORIES.has(category) || !item || !item.id) return false;
     const favs = this.getFavorites();
-    if (!favs[category]) favs[category] = [];
-    const idx = favs[category].findIndex((x) => x.id === item.id);
+    const idx = favs[category].findIndex((x) => x && x.id === item.id);
     let added = false;
     if (idx >= 0) {
       favs[category].splice(idx, 1);
@@ -77,27 +92,28 @@ export const Storage = {
   },
 
   removeFavorite(category, id) {
+    if (!ALLOWED_FAV_CATEGORIES.has(category)) return;
     const favs = this.getFavorites();
-    if (!favs[category]) return;
-    favs[category] = favs[category].filter((x) => x.id !== id);
+    favs[category] = favs[category].filter((x) => x && x.id !== id);
     safeWrite(KEYS.FAVORITES, favs);
   },
 
   // --- Quiz Performance History ---
   getQuizStats() {
-    return safeRead(KEYS.QUIZ, {
-      totalCorrect: 0,
-      totalWrong: 0,
-      bestStreak: 0,
-      sessions: [],
-    });
+    const saved = safeRead(KEYS.QUIZ, null) || {};
+    return {
+      totalCorrect: Number.isFinite(Number(saved.totalCorrect)) ? Number(saved.totalCorrect) : 0,
+      totalWrong: Number.isFinite(Number(saved.totalWrong)) ? Number(saved.totalWrong) : 0,
+      bestStreak: Number.isFinite(Number(saved.bestStreak)) ? Number(saved.bestStreak) : 0,
+      sessions: Array.isArray(saved.sessions) ? saved.sessions : [],
+    };
   },
 
   recordQuizSession(session) {
     const stats = this.getQuizStats();
-    stats.totalCorrect += session.correct;
-    stats.totalWrong += session.wrong;
-    stats.bestStreak = Math.max(stats.bestStreak, session.bestStreak || 0);
+    stats.totalCorrect += Number(session.correct) || 0;
+    stats.totalWrong += Number(session.wrong) || 0;
+    stats.bestStreak = Math.max(stats.bestStreak, Number(session.bestStreak) || 0);
     stats.sessions.unshift({
       ...session,
       date: Date.now(),
@@ -113,9 +129,17 @@ export const Storage = {
 
   // --- Composer Songs ---
   getSongs() {
-    const songs = safeRead(KEYS.SONGS, null);
-    if (songs && songs.length) return songs;
-    // Seed with a demo song so the composer immediately shines
+    let raw = null;
+    try {
+      raw = localStorage.getItem(KEYS.SONGS);
+    } catch {
+      raw = null;
+    }
+    if (raw !== null) {
+      const songs = safeRead(KEYS.SONGS, null, true);
+      if (Array.isArray(songs)) return songs;
+    }
+    // Seed with a demo song only on first visit (when key does not exist yet)
     const starter = [
       {
         id: 'song_demo_1',
@@ -184,14 +208,13 @@ export const Storage = {
   },
 
   saveSongs(songs) {
-    safeWrite(KEYS.SONGS, songs);
+    return safeWrite(KEYS.SONGS, Array.isArray(songs) ? songs : []);
   },
 
   // --- Fretboard Heatmap ---
   getHeatmap() {
     const saved = safeRead(KEYS.HEATMAP, null);
     if (saved) return saved;
-    // Initialize realistic baseline ergonomic guitar heatmap (frets 0-12 hot zones)
     const baseline = {};
     const hotFrets = [0, 2, 3, 5, 7, 8, 9, 10, 12, 14, 15];
     for (let s = 0; s < 7; s++) {
@@ -217,7 +240,11 @@ export const Storage = {
   },
 
   resetHeatmap() {
-    localStorage.removeItem(KEYS.HEATMAP);
+    try {
+      localStorage.removeItem(KEYS.HEATMAP);
+    } catch {
+      // Ignore storage access errors in restricted environments
+    }
     return this.getHeatmap();
   },
 };

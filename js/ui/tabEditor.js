@@ -17,6 +17,7 @@
  */
 
 import { icon } from './icons.js';
+import { escapeHtml } from '../core/sanitize.js';
 
 export const TAB_TECHNIQUES = [
   { id: '', short: 'Normal', label: 'Normal' },
@@ -177,7 +178,7 @@ export function createNewTabItem(tabNumberOrTemplate = 1) {
  * Returns top-to-bottom string labels (high e on top, low E/B on bottom).
  */
 export function getTabStringLabels(tuning) {
-  const names = (tuning?.noteNames || ['E', 'A', 'D', 'G', 'B', 'E']).slice().reverse();
+  const names = (tuning?.notes || tuning?.noteNames || ['E', 'A', 'D', 'G', 'B', 'E']).slice().reverse();
   if (names.length >= 6 && names[0] === 'E') names[0] = 'e';
   return names;
 }
@@ -246,7 +247,7 @@ export function formatTabCellToken(note) {
 
   if (t === 'nh') return `<${f}>${vibStr}${exitStr}`;
   if (t === 'ph') return `[${f}]${vibStr}${exitStr}`;
-  if (t === 'g') return `(${f})`;
+  if (t === 'g') return `(${f})${vibStr}${exitStr}`;
   if (t === 'tr') return `${f}tr${Number.isFinite(Number(note.trillTo)) ? note.trillTo : Number(f) + 2}`;
   if (t === 'b' && Number.isFinite(Number(note.bendTo))) {
     return `${entryPrefix}${f}(${note.bendTo})${vibStr}${exitStr}`;
@@ -312,12 +313,13 @@ export function parseDirectCellInput(rawStr, existingTech = '') {
     const f = Math.min(24, Number(bendPar[2]));
     const to = Math.min(28, Number(bendPar[3]));
     const tr = parseTrailing(bendPar[4]);
+    const isRelease = to < f;
     return {
-      fret: f,
-      tech: to < f ? 'r' : 'b',
+      fret: isRelease ? Math.min(24, to) : f,
+      tech: isRelease ? 'r' : 'b',
       ...(entry ? { entry } : {}),
-      bendTo: to >= f ? to : undefined,
-      bendFrom: to < f ? f : undefined,
+      bendTo: isRelease ? undefined : to,
+      bendFrom: isRelease ? f : undefined,
       ...tr,
     };
   }
@@ -334,7 +336,7 @@ export function parseDirectCellInput(rawStr, existingTech = '') {
       ...tr,
     };
   }
-  const bendPlain = s.match(/^([hpt\/\\])(\d{1,2})b(~{0,2}[\/\\]?)$/i);
+  const bendPlain = s.match(/^([hpt\/\\]?)(\d{1,2})b(~{0,2}[\/\\]?)$/i);
   if (bendPlain) {
     const entryRaw = bendPlain[1];
     const entry = entryRaw === '\\' ? 'sd' : entryRaw.toLowerCase();
@@ -342,7 +344,7 @@ export function parseDirectCellInput(rawStr, existingTech = '') {
     return {
       fret: Math.min(24, Number(bendPlain[2])),
       tech: 'b',
-      entry,
+      ...(entry ? { entry } : {}),
       ...tr,
     };
   }
@@ -477,12 +479,21 @@ function tokenizeTabStringLine(inner) {
   const isDigit = (c) => c >= '0' && c <= '9';
 
   const readDigits = (idx) => {
-    let j = idx;
-    while (j < n && isDigit(inner[j])) j++;
-    if (j === idx) return null;
-    const val = Number(inner.slice(idx, j));
-    if (!Number.isFinite(val) || val > 28) return null;
-    return { val, end: j };
+    if (idx >= n || !isDigit(inner[idx])) return null;
+    // Handle tightly packed notes like "0000" or "5577" without collapsing or dropping digits
+    if (inner[idx] === '0') {
+      return { val: 0, end: idx + 1 };
+    }
+    if (idx + 1 < n && isDigit(inner[idx + 1])) {
+      const two = Number(inner.slice(idx, idx + 2));
+      if (two <= 24) {
+        // Only consume 2 digits if not followed by another digit, OR if it forms a realistic 2-digit fret
+        if (idx + 2 >= n || !isDigit(inner[idx + 2])) {
+          return { val: two, end: idx + 2 };
+        }
+      }
+    }
+    return { val: Number(inner[idx]), end: idx + 1 };
   };
 
   // Reads trailing vibrato (~ or ~~) AND trailing slide-out (/ or \ when NOT followed by a digit!)
@@ -564,8 +575,8 @@ function tokenizeTabStringLine(inner) {
       continue;
     }
 
-    // Prefix technique: h7, p5, t12, /7, \5, s7 (handles chained slides like 5/6, 6\5, 10/13\8/10~~, /17~~, 15/17\!)
-    if ('hpt/\\sHPT'.includes(ch)) {
+    // Prefix technique: h7, p5, t12, r10, /7, \5, s7/S7
+    if ('hptr/\\sHPTRS'.includes(ch)) {
       const d = readDigits(i + 1);
       if (d) {
         const startPos = i;
@@ -573,22 +584,24 @@ function tokenizeTabStringLine(inner) {
         let tech = ch === '\\' ? 'sd' : ch.toLowerCase();
         if (tech === 's') tech = (isAdjacentChain && d.val < lastPitch) ? 'sd' : '/';
         const slideFrom = (tech === '/' || tech === 'sd') && isAdjacentChain ? lastPitch : undefined;
+        const bendFromChain = tech === 'r' && isAdjacentChain && lastPitch > d.val ? lastPitch : undefined;
         let end = d.end;
 
-        // Check for immediate bend after prefix, e.g. /7(9)\, /10(12)~~, 5/7(9)\, h7(9), /7b9\
+        // Check for immediate bend/release after prefix, e.g. /7(9)\, 11(9)
         if (inner[end] === '(') {
           const target = readDigits(end + 1);
           if (target && inner[target.end] === ')') {
             const mods = readTrailingMods(target.end + 1);
+            const isRel = target.val < d.val;
             events.push({
               pos: startPos,
               endPos: mods.end,
               note: {
-                fret: Math.min(24, d.val),
-                tech: target.val < d.val ? 'r' : 'b',
+                fret: Math.min(24, isRel ? target.val : d.val),
+                tech: isRel ? 'r' : 'b',
                 entry: tech,
                 ...(slideFrom !== undefined ? { slideFrom } : {}),
-                ...(target.val >= d.val ? { bendTo: target.val } : { bendFrom: d.val }),
+                ...(isRel ? { bendFrom: d.val } : { bendTo: target.val }),
                 ...(mods.vib ? { vib: mods.vib } : {}),
                 ...(mods.exitSlide ? { exitSlide: mods.exitSlide } : {}),
               },
@@ -629,6 +642,7 @@ function tokenizeTabStringLine(inner) {
             fret: Math.min(24, d.val),
             tech,
             ...(slideFrom !== undefined ? { slideFrom } : {}),
+            ...(bendFromChain !== undefined ? { bendFrom: bendFromChain } : {}),
             ...(mods.vib ? { vib: mods.vib } : {}),
             ...(mods.exitSlide ? { exitSlide: mods.exitSlide } : {}),
           },
@@ -717,19 +731,20 @@ function tokenizeTabStringLine(inner) {
         }
       }
 
-      // Parenthesis bend: 9(11), 7(8), 10(12)~, 10(12)~~\
+      // Parenthesis bend/release: 9(11), 11(9), 10(12)~, 10(12)~~\
       if (inner[end] === '(') {
         const target = readDigits(end + 1);
         if (target && inner[target.end] === ')') {
           const mods = readTrailingMods(target.end + 1);
+          const isRel = target.val < fretVal;
           events.push({
             pos: startPos,
             endPos: mods.end,
             note: {
-              fret: fretVal,
-              tech: target.val < fretVal ? 'r' : 'b',
-              bendTo: target.val >= fretVal ? target.val : undefined,
-              bendFrom: target.val < fretVal ? fretVal : undefined,
+              fret: Math.min(24, isRel ? target.val : fretVal),
+              tech: isRel ? 'r' : 'b',
+              bendTo: isRel ? undefined : target.val,
+              bendFrom: isRel ? fretVal : undefined,
               vib: mods.vib,
               exitSlide: mods.exitSlide,
             },
@@ -826,46 +841,102 @@ export function parseAsciiTab(asciiText, tuning) {
 
   const blocks = [];
   let currentBlock = [];
+  let pendingPmLine = null;
   const isTabLine = (l) => /^\s*[A-Ga-g#b]{0,2}\s*\|/.test(l) && /[0-9xX\-]/.test(l);
+  const isPmHeaderLine = (l) => /\bPM\b/i.test(l) && !isTabLine(l) && /^[\sPM.\-|_]+$/i.test(l);
+
+  const flushBlock = () => {
+    if (currentBlock.length >= 2) {
+      blocks.push({ lines: currentBlock, pmLine: pendingPmLine });
+    }
+    currentBlock = [];
+    pendingPmLine = null;
+  };
 
   for (const raw of allLines) {
     const trimmed = raw.trim();
     if (!trimmed) {
-      if (currentBlock.length >= 2) blocks.push(currentBlock);
-      currentBlock = [];
+      flushBlock();
+      continue;
+    }
+    if (isPmHeaderLine(raw) && currentBlock.length === 0) {
+      pendingPmLine = raw;
       continue;
     }
     if (isTabLine(trimmed)) {
       if (currentBlock.length >= strCount) {
-        blocks.push(currentBlock);
-        currentBlock = [];
+        flushBlock();
       }
-      currentBlock.push(trimmed);
+      currentBlock.push(raw);
     } else if (currentBlock.length >= 2) {
-      blocks.push(currentBlock);
-      currentBlock = [];
+      flushBlock();
+    } else {
+      pendingPmLine = null;
     }
   }
-  if (currentBlock.length >= 2) blocks.push(currentBlock);
+  flushBlock();
   if (!blocks.length) return null;
+
+  const mapLineStringIndex = (prefix, fallbackIdx, usedSet) => {
+    const clean = (prefix || '').trim();
+    if (!clean) return fallbackIdx;
+    // Exact case match first (distinguishes high 'e' from low 'E')
+    const exactIdx = labels.findIndex((lb, idx) => lb === clean && !usedSet.has(idx));
+    if (exactIdx !== -1) return exactIdx;
+    const ciIdx = labels.findIndex((lb, idx) => lb.toLowerCase() === clean.toLowerCase() && !usedSet.has(idx));
+    if (ciIdx !== -1) return ciIdx;
+    return fallbackIdx;
+  };
 
   const allCols = [];
 
   for (const block of blocks) {
-    const usable = block.slice(0, strCount).map((line) => {
-      const firstBar = line.indexOf('|');
-      const lastBar = line.lastIndexOf('|');
-      return lastBar > firstBar ? line.slice(firstBar + 1, lastBar) : line.slice(firstBar + 1);
+    const blockLines = block.lines.slice(0, strCount);
+    const usedStrings = new Set();
+    const firstBarRef = blockLines[0]?.indexOf('|') ?? 0;
+
+    // Extract PM character ranges relative to the barline start
+    const pmRanges = [];
+    if (block.pmLine) {
+      const pmBody = block.pmLine.slice(Math.max(0, firstBarRef + 1));
+      const pmRegex = /PM[\.\-\s]*/gi;
+      let m;
+      while ((m = pmRegex.exec(pmBody)) !== null) {
+        pmRanges.push({ start: m.index, end: m.index + Math.max(2, m[0].trimEnd().length) });
+      }
+    }
+    const isPosPm = (pos, endPos) => {
+      const center = (pos + endPos) / 2;
+      return pmRanges.some((r) => center >= r.start - 1 && center <= r.end + 1);
+    };
+
+    const parsedLines = blockLines.map((rawLine, idx) => {
+      const firstBar = rawLine.indexOf('|');
+      const prefix = rawLine.slice(0, firstBar);
+      const sIdx = blockLines.length < strCount
+        ? mapLineStringIndex(prefix, idx, usedStrings)
+        : idx;
+      usedStrings.add(sIdx);
+      let inner = rawLine.slice(firstBar + 1);
+      // Only strip a trailing closing barline, preserving content after internal measure bars
+      inner = inner.replace(/\|\s*$/, '');
+      return { sIdx, inner };
     });
 
     const rawEvents = [];
-    usable.forEach((inner, sIdx) => {
+    parsedLines.forEach(({ sIdx, inner }) => {
       const evs = tokenizeTabStringLine(inner);
-      evs.forEach((ev) => rawEvents.push({ sIdx, pos: ev.pos, endPos: ev.endPos, note: ev.note }));
+      evs.forEach((ev) => {
+        const note = { ...ev.note };
+        if (!note.tech && isPosPm(ev.pos, ev.endPos)) {
+          note.tech = 'pm';
+        }
+        rawEvents.push({ sIdx, pos: ev.pos, endPos: ev.endPos, note });
+      });
     });
 
     if (!rawEvents.length) {
-      const maxLen = Math.max(...usable.map((u) => u.length));
+      const maxLen = Math.max(...parsedLines.map((u) => u.inner.length));
       const blankCount = Math.max(4, Math.min(16, Math.round(maxLen / 3)));
       for (let k = 0; k < blankCount; k++) allCols.push({ dur: 0.5, notes: {} });
       continue;
@@ -876,7 +947,9 @@ export function parseAsciiTab(asciiText, tuning) {
     const blockCols = [];
     for (const ev of rawEvents) {
       const prev = blockCols[blockCols.length - 1];
-      if (prev && Math.abs(ev.pos - prev.pos) <= 1 && prev.notes[ev.sIdx] === undefined) {
+      // Merge into same chord column iff spans overlap horizontally and string slot is free
+      const overlaps = prev && ev.pos < prev.endPos && prev.pos < ev.endPos;
+      if (overlaps && prev.notes[ev.sIdx] === undefined) {
         prev.notes[ev.sIdx] = ev.note;
         prev.endPos = Math.max(prev.endPos, ev.endPos);
       } else {
@@ -908,13 +981,6 @@ export function parseAsciiTab(asciiText, tuning) {
   return allCols.length ? allCols.slice(0, 512) : null;
 }
 
-function escapeHtml(str) {
-  return String(str)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;');
-}
-
 /**
  * Compact playable TAB card preview (used inside Composer cards).
  */
@@ -923,11 +989,11 @@ export function renderTabCardPreviewHTML(tab, tuning, { activeCol = -1, cardKey 
   const cols = tab?.cols || [];
 
   return `
-    <div class="tab-visual-preview" data-tab-card-key="${cardKey}">
+    <div class="tab-visual-preview" data-tab-card-key="${escapeHtml(cardKey)}">
       <div class="tab-preview-grid" style="--tab-cols:${Math.max(1, cols.length)}">
         ${labels.map((lb, sIdx) => `
           <div class="tab-prev-row">
-            <span class="tab-str-lbl">${lb}</span>
+            <span class="tab-str-lbl">${escapeHtml(lb)}</span>
             <span class="tab-bar-pipe">|</span>
             <div class="tab-prev-cells">
               ${cols.map((col, cIdx) => {
@@ -946,19 +1012,16 @@ export function renderTabCardPreviewHTML(tab, tuning, { activeCol = -1, cardKey 
 }
 
 /**
- * Full-width ASCII TAB renderer for Stage Mode (Modo Palco):
- * - Renders true monospaced ASCII lines ("e |---/7(9)~~\---|") broken into clean stanzas
- * - ONLY actual notes and techniques are wrapped in `.stage-tab-note` for left-to-right color sweep
- * - Dashes ("-") and pipes ("|") are static and NEVER change color!
+ * Full-width ASCII TAB renderer for Stage Mode (Modo Palco).
  */
 export function renderStageAsciiTabHTML(tab, tuning, { activeCol = -1, cardKey = '' } = {}) {
   const labels = getTabStringLabels(tuning);
   const cols = tab?.cols || [];
   if (!cols.length) {
     return `
-      <div class="stage-tab-ascii" data-tab-card-key="${cardKey}">
+      <div class="stage-tab-ascii" data-tab-card-key="${escapeHtml(cardKey)}">
         <div class="stage-tab-stanza">
-          ${labels.map((lb) => `<div class="stage-tab-line"><span class="stage-tab-str">${lb.padEnd(2, ' ')}</span><span class="stage-tab-pipe">|</span><span class="stage-tab-dash">----------------</span><span class="stage-tab-pipe">|</span></div>`).join('')}
+          ${labels.map((lb) => `<div class="stage-tab-line"><span class="stage-tab-str">${escapeHtml(lb.padEnd(2, ' '))}</span><span class="stage-tab-pipe">|</span><span class="stage-tab-dash">----------------</span><span class="stage-tab-pipe">|</span></div>`).join('')}
         </div>
       </div>
     `;
@@ -998,7 +1061,7 @@ export function renderStageAsciiTabHTML(tab, tuning, { activeCol = -1, cardKey =
     }
 
     for (let s = 0; s < labels.length; s++) {
-      let row = `<span class="stage-tab-str">${labels[s].padEnd(2, ' ')}</span><span class="stage-tab-pipe">|</span>`;
+      let row = `<span class="stage-tab-str">${escapeHtml(labels[s].padEnd(2, ' '))}</span><span class="stage-tab-pipe">|</span>`;
       chunk.forEach((col, ci) => {
         const w = colWidths[ci];
         const note = col.notes?.[s];
@@ -1022,16 +1085,9 @@ export function renderStageAsciiTabHTML(tab, tuning, { activeCol = -1, cardKey =
     stanzasHtml.push(`<div class="stage-tab-stanza" data-stanza-start="${start}" data-stanza-end="${start + chunk.length - 1}">${lines.join('')}</div>`);
   }
 
-  return `<div class="stage-tab-ascii" data-tab-card-key="${cardKey}">${stanzasHtml.join('')}</div>`;
+  return `<div class="stage-tab-ascii" data-tab-card-key="${escapeHtml(cardKey)}">${stanzasHtml.join('')}</div>`;
 }
 
-/**
- * Full Interactive Guitar Tablature Editor Panel (inline inside Composer section).
- * - Column headers edit step duration directly
- * - Direct click-and-type inputs in every cell (0-24, x)
- * - Copy/Cut/Paste step ranges (e.g., steps 2 to 14) across tabs
- * - Single live editable ASCII textarea (instant copy + automatic paste-to-import)
- */
 export function renderTabEditorHTML({
   tab,
   tuning,
@@ -1052,17 +1108,18 @@ export function renderTabEditorHTML({
   const totalBeats = getTabTotalBeats(tab);
   const muteMode = getTabMuteMode(tab);
   const ascii = formatTabAscii(tab, tuning);
+  const safeEditorId = escapeHtml(String(editorId || 'tab-editor').replace(/[^a-zA-Z0-9_-]/g, ''));
 
   const rFrom = Math.max(1, Math.min(colCount, Number(rangeStart) || 1));
   const rTo = Math.max(rFrom, Math.min(colCount, Number(rangeEnd) || rFrom));
   const hasRangeSel = rTo > rFrom;
 
   return `
-    <div class="tab-editor-panel subcard" id="${editorId}">
+    <div class="tab-editor-panel subcard" id="${safeEditorId}">
       <div class="cadence-editor-head">
         <div class="tab-editor-title-wrap">
           <strong class="icon-label">${icon('tab', 15, 'text-gold')} Editor de Tablatura</strong>
-          <input type="text" class="input-control input-sm te-title-input" value="${tab.title || 'Tab 1'}" placeholder="Nome da Tab..." style="max-width:200px;">
+          <input type="text" id="${safeEditorId}-title" class="input-control input-sm te-title-input" value="${escapeHtml(tab.title || 'Tab 1')}" placeholder="Nome da Tab..." aria-label="Nome da tablatura" style="max-width:200px;">
           <span class="badge badge-info te-stats-badge">${colCount} passos · ${totalBeats}t</span>
         </div>
         <div class="action-bar">
@@ -1071,26 +1128,25 @@ export function renderTabEditorHTML({
         </div>
       </div>
 
-      <!-- Toolbar: Presets + Tab Mute Policy + Column Actions -->
       <div class="cadence-editor-row" style="margin-bottom:10px;">
         <div class="pb-field">
-          <label class="pb-label">Modelos Prontos</label>
-          <select class="select-control select-xs te-template-sel">
+          <label class="pb-label" for="${safeEditorId}-tpl">Modelos Prontos</label>
+          <select id="${safeEditorId}-tpl" class="select-control select-xs te-template-sel">
             <option value="">Carregar exemplo de riff...</option>
-            ${TAB_TEMPLATES.map((t) => `<option value="${t.id}">${t.name}</option>`).join('')}
+            ${TAB_TEMPLATES.map((t) => `<option value="${escapeHtml(t.id)}">${escapeHtml(t.name)}</option>`).join('')}
           </select>
         </div>
 
         <div class="pb-field">
-          <label class="pb-label" title="Configuração geral desta tablatura para abafamento automático das notas ao tocar">Abafamento das Notas</label>
+          <span class="pb-label" title="Configuração geral desta tablatura para abafamento automático das notas ao tocar">Abafamento das Notas</span>
           <div class="te-mute-mode-group" role="radiogroup" aria-label="Abafamento das notas nesta tablatura">
             ${TAB_MUTE_MODES.map((m) => `
               <button type="button"
                 class="pill-btn pill-xs te-mute-mode-btn ${muteMode === m.id ? 'active' : ''}"
-                data-mute-mode="${m.id}"
+                data-mute-mode="${escapeHtml(m.id)}"
                 role="radio"
                 aria-checked="${muteMode === m.id ? 'true' : 'false'}"
-                title="${m.title}">${m.label}</button>
+                title="${escapeHtml(m.title)}">${escapeHtml(m.label)}</button>
             `).join('')}
           </div>
         </div>
@@ -1103,7 +1159,6 @@ export function renderTabEditorHTML({
         </div>
       </div>
 
-      <!-- Range Copy / Cut / Paste Bar (e.g. Steps 2 to 14) -->
       <div class="tab-range-bar">
         <span class="pb-label" style="margin:0;">Trecho de Passos:</span>
         <label class="tab-range-lbl">De
@@ -1123,10 +1178,8 @@ export function renderTabEditorHTML({
         <span class="small muted-text te-rec-hint" style="margin-left:auto;">Segure <strong>Ctrl</strong>: <strong>segurar mouse</strong> define a nota · <strong>soltar mouse</strong> (com Ctrl) define o intervalo entre passos.</span>
       </div>
 
-      <!-- Interactive Visual TAB Matrix (Header Duration Selector + Direct Type Cells) -->
       <div class="tab-matrix-scroll">
         <div class="tab-matrix">
-          <!-- Step Number + Direct Duration & Inter-Step Interval Row -->
           <div class="tab-m-row tab-m-header">
             <div class="tab-m-str-head tab-m-str-head-stack">
               <span>Passo</span>
@@ -1142,25 +1195,30 @@ export function renderTabEditorHTML({
                 const gapVal = Math.max(0, Number(col.gap) || 0);
                 const gapLbl = formatGapLabel(gapVal);
                 return `
-                  <button type="button"
-                    class="tab-col-hdr ${ci === safeCol ? 'selected' : ''} ${inRange ? 'in-range' : ''} ${activeCol === ci ? 'is-now' : ''} ${gapVal > 0 ? 'has-gap' : ''}"
-                    data-te-colhdr="${ci}"
-                    data-te-durcol="${ci}"
-                    aria-label="Passo ${ci + 1}, duração ${durLbl}${gapLbl ? `, intervalo ${gapLbl}` : ''}"
-                    title="Clique na nota: alternar fração · Clique no intervalo: ajustar/zerar pausa · Segure Ctrl + clique/segure mouse: grava nota; solte mouse (com Ctrl): grava intervalo entre notas">
-                    <span class="tab-col-num-lbl">${ci + 1}${isPmCol ? ' <span class="tab-pm-tag">PM</span>' : ''}</span>
-                    <span class="tab-col-dur-pill ${customDur ? 'is-custom' : ''}">${durLbl}</span>
-                    <span class="tab-col-gap-pill ${gapVal > 0 ? 'has-gap' : ''}" data-te-gapcol="${ci}" title="${gapLbl ? `Intervalo após o passo ${ci + 1}: ${gapLbl} (clique para alternar ou zerar)` : 'Intervalo entre este passo e o próximo: 0t (clique para adicionar ou use Ctrl + soltar mouse)'}">${gapLbl || '0t'}</span>
-                  </button>
+                  <div class="tab-col-hdr-group ${ci === safeCol ? 'selected' : ''} ${inRange ? 'in-range' : ''} ${activeCol === ci ? 'is-now' : ''} ${gapVal > 0 ? 'has-gap' : ''}">
+                    <button type="button"
+                      class="tab-col-hdr ${ci === safeCol ? 'selected' : ''} ${inRange ? 'in-range' : ''} ${activeCol === ci ? 'is-now' : ''}"
+                      data-te-colhdr="${ci}"
+                      data-te-durcol="${ci}"
+                      aria-label="Passo ${ci + 1}, duração ${durLbl}"
+                      title="Clique na nota: alternar fração · Segure Ctrl + clique/segure mouse: grava nota; solte mouse (com Ctrl): grava intervalo">
+                      <span class="tab-col-num-lbl">${ci + 1}${isPmCol ? ' <span class="tab-pm-tag">PM</span>' : ''}</span>
+                      <span class="tab-col-dur-pill ${customDur ? 'is-custom' : ''}">${escapeHtml(durLbl)}</span>
+                    </button>
+                    <button type="button"
+                      class="tab-col-gap-pill ${gapVal > 0 ? 'has-gap' : ''}"
+                      data-te-gapcol="${ci}"
+                      aria-label="Intervalo após passo ${ci + 1}: ${gapLbl || '0t'}"
+                      title="${gapLbl ? `Intervalo após o passo ${ci + 1}: ${gapLbl} (clique para alternar ou zerar)` : 'Intervalo entre este passo e o próximo: 0t (clique para adicionar)'}">${escapeHtml(gapLbl || '0t')}</button>
+                  </div>
                 `;
               }).join('')}
             </div>
           </div>
 
-          <!-- String Rows (high e -> low E/B) with Direct Click-and-Type Cell Inputs -->
           ${labels.map((lb, sIdx) => `
             <div class="tab-m-row">
-              <span class="tab-m-str-lbl">${lb}</span>
+              <span class="tab-m-str-lbl">${escapeHtml(lb)}</span>
               <div class="tab-m-cells">
                 ${cols.map((col, ci) => {
                   const note = col.notes?.[sIdx];
@@ -1177,10 +1235,10 @@ export function renderTabEditorHTML({
                       class="tab-cell-input ${tok ? 'has-note' : ''} ${isPm ? 'is-pm' : ''} ${isSel ? 'selected' : ''} ${inRange ? 'in-range' : ''} ${activeCol === ci ? 'is-now' : ''}"
                       data-te-str="${sIdx}"
                       data-te-col="${ci}"
-                      value="${tok}"
+                      value="${escapeHtml(tok)}"
                       placeholder="—"
-                      aria-label="Corda ${lb}, Passo ${ci + 1}"
-                      title="Digite casa (0–24, x) ou combinações como /7(9)\, 10(12)~~\, (11)9, h7, p5, <12>, [7]~~, 7tr9">
+                      aria-label="Corda ${escapeHtml(lb)}, Passo ${ci + 1}"
+                      title="Digite casa (0–24, x) ou combinações como /7(9)\\, 10(12)~~\\, (11)9, h7, p5, <12>, [7]~~, 7tr9">
                   `;
                 }).join('')}
               </div>
@@ -1189,14 +1247,13 @@ export function renderTabEditorHTML({
         </div>
       </div>
 
-      <!-- Technique Inspector Strip (acts on selected cell) -->
       <div class="tab-inspector-box">
         <div class="tab-insp-row">
           <div class="pb-field" style="flex:1;">
-            <label class="pb-label">Técnica / Articulação em <strong class="text-gold te-sel-cell-lbl">Corda ${labels[safeStr]} · Passo ${safeCol + 1}</strong> <span class="muted-text" style="font-weight:500;">(clique em qualquer célula acima e digite o número da casa)</span></label>
+            <span class="pb-label">Técnica / Articulação em <strong class="text-gold te-sel-cell-lbl">Corda ${escapeHtml(labels[safeStr])} · Passo ${safeCol + 1}</strong> <span class="muted-text" style="font-weight:500;">(clique em qualquer célula acima e digite o número da casa)</span></span>
             <div class="action-bar te-tech-bar">
               ${TAB_TECHNIQUES.map((t) => `
-                <button type="button" class="pill-btn pill-xs te-tech-btn ${(curNote?.tech || '') === t.id ? 'active' : ''}" data-tech="${t.id}" ${!curNote ? 'disabled' : ''}>${t.label}</button>
+                <button type="button" class="pill-btn pill-xs te-tech-btn ${(curNote?.tech || '') === t.id ? 'active' : ''}" data-tech="${escapeHtml(t.id)}" ${!curNote ? 'disabled' : ''}>${escapeHtml(t.label)}</button>
               `).join('')}
               <button type="button" class="btn btn-ghost btn-xs text-red te-clear-cell" title="Apagar nota da célula selecionada">Apagar Célula</button>
             </div>
@@ -1204,7 +1261,6 @@ export function renderTabEditorHTML({
         </div>
       </div>
 
-      <!-- Single Live Editable ASCII View (Instant Copy + Auto Paste-to-Import!) -->
       <div class="tab-ascii-section">
         <div class="card-header-row" style="margin-bottom:6px;">
           <div>
@@ -1214,7 +1270,7 @@ export function renderTabEditorHTML({
             <button type="button" class="btn btn-secondary btn-xs te-copy-ascii">${icon('copy', 12)} Copiar TAB</button>
           </div>
         </div>
-        <textarea class="tab-ascii-editor mono-text" rows="${labels.length + 1}" spellcheck="false" aria-label="Tablatura ASCII editável (cole para importar automaticamente)">${ascii}</textarea>
+        <textarea class="tab-ascii-editor mono-text" rows="${labels.length + 1}" spellcheck="false" aria-label="Tablatura ASCII editável (cole para importar automaticamente)">${escapeHtml(ascii)}</textarea>
       </div>
     </div>
   `;

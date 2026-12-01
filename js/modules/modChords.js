@@ -8,6 +8,7 @@ import { Theory } from '../core/theory.js';
 import { ChordEngine } from '../core/chordEngine.js';
 import { HarmonyAI } from '../core/harmonyAI.js';
 import { Storage } from '../core/storage.js';
+import { escapeHtml, safePc, safeInt, sanitizeFilename, attachModalAccessibility } from '../core/sanitize.js';
 import { AudioEngine, getPresetSteps } from '../audio/audioEngine.js';
 import { RhythmEngine } from '../audio/rhythmEngine.js';
 import {
@@ -23,6 +24,9 @@ import { renderStageCadenceBoxHTML } from '../ui/strummingEditor.js';
 
 export const ModChords = {
   id: 'chords',
+  _lastContainer: null,
+  _stageA11yCleanup: null,
+  _pendingShapeFrets: null,
   state: {
     rootPc: 7, // G major
     chordTypeId: 'maj',
@@ -45,13 +49,20 @@ export const ModChords = {
   },
 
   applyExternal(opts = {}) {
-    if (opts.rootPc !== undefined) this.state.rootPc = Theory.mod12(opts.rootPc);
-    if (opts.chordTypeId) {
+    this.stopPlayback(this._lastContainer);
+    if (opts.rootPc !== undefined) this.state.rootPc = safePc(opts.rootPc, this.state.rootPc);
+    if (opts.chordTypeId && Theory.hasChordType(opts.chordTypeId)) {
       this.state.chordTypeId = opts.chordTypeId;
       const ct = Theory.getChordType(opts.chordTypeId);
       if (ct) this.state.activeCategory = ct.category;
     }
     this.state.selectedShapeIdx = 0;
+    if (Array.isArray(opts.shapeFrets) && opts.shapeFrets.length) {
+      this._pendingShapeFrets = opts.shapeFrets.slice();
+      this.state.filters = { difficulty: 'all', fingers: 'all', barre: 'all', region: 'all', caged: 'all', inversion: 'all' };
+    } else {
+      this._pendingShapeFrets = null;
+    }
   },
 
   getShareParams() {
@@ -59,13 +70,36 @@ export const ModChords = {
   },
 
   applyShareParams(p) {
-    if (p.r !== undefined) this.state.rootPc = Theory.mod12(Number(p.r));
-    if (p.ct) {
+    if (p.r !== undefined) this.state.rootPc = safePc(p.r, this.state.rootPc);
+    if (p.ct && Theory.hasChordType(p.ct)) {
       this.state.chordTypeId = p.ct;
       const ct = Theory.getChordType(p.ct);
       if (ct) this.state.activeCategory = ct.category;
     }
-    if (p.sh !== undefined) this.state.selectedShapeIdx = Number(p.sh) || 0;
+    if (p.sh !== undefined) this.state.selectedShapeIdx = safeInt(p.sh, 0, 0, 999);
+  },
+
+  stopPlayback(container) {
+    AudioEngine.stopSequence();
+    this.state.isPlaying = false;
+    const target = container || this._lastContainer;
+    if (target) {
+      highlightStrumStep(target, 'ch-pb', -1);
+      target.querySelectorAll('.mini-strum-cell.is-now').forEach((c) => c.classList.remove('is-now'));
+      target.querySelectorAll('.stage-ch-play.playing').forEach((el) => el.classList.remove('playing'));
+      const btn = target.querySelector('#btn-strum-chord');
+      if (btn) btn.innerHTML = `${icon('play', 14)}<span>Tocar</span>`;
+    }
+  },
+
+  unmount() {
+    this.stopPlayback(this._lastContainer);
+    if (this._stageA11yCleanup) {
+      this._stageA11yCleanup();
+      this._stageA11yCleanup = null;
+    }
+    this.state.stageMode = false;
+    this._lastContainer = null;
   },
 
   getActiveFilterCount() {
@@ -87,26 +121,7 @@ export const ModChords = {
     });
   },
 
-  render(container, app) {
-    const tuning = Theory.getTuning();
-    const ct = Theory.getChordType(this.state.chordTypeId);
-    const allVoicings = ChordEngine.getVoicings(this.state.rootPc, this.state.chordTypeId, tuning);
-    const filtered = this.getFilteredVoicings();
-
-    if (this.state.selectedShapeIdx >= filtered.length) this.state.selectedShapeIdx = 0;
-    const active = filtered[this.state.selectedShapeIdx] || null;
-    const chordNotes = Theory.getChordNotes(this.state.rootPc, this.state.chordTypeId);
-    const inversions = Theory.getInversions(this.state.rootPc, this.state.chordTypeId);
-    const baseName = Theory.getChordDisplayName(this.state.rootPc, this.state.chordTypeId);
-    const rootName = Theory.pcToNote(this.state.rootPc, Theory.useFlatsForRoot(this.state.rootPc));
-
-    const favChordId = `chord_${this.state.rootPc}_${this.state.chordTypeId}`;
-    const isFavChord = Storage.isFavorite('chords', favChordId);
-    const isFavShape = active ? Storage.isFavorite('shapes', active.id) : false;
-
-    const categories = [...new Set(Theory.getChordTypes().map((c) => c.category))];
-    if (!categories.includes(this.state.activeCategory)) this.state.activeCategory = categories[0];
-
+  renderChordTypePickerInnerHTML(categories, rootName) {
     const q = this.state.searchQuery.trim().toLowerCase();
     const visibleTypes = Theory.getChordTypes().filter((c) => {
       if (q) {
@@ -114,6 +129,63 @@ export const ModChords = {
       }
       return c.category === this.state.activeCategory;
     });
+
+    return `
+      ${!q ? `
+        <div class="segmented-tabs" role="tablist" aria-label="Categorias de acordes">
+          ${categories.map((cat) => `
+            <button type="button" class="seg-tab ${cat === this.state.activeCategory ? 'active' : ''}" role="tab" aria-selected="${cat === this.state.activeCategory}" data-cat="${escapeHtml(cat)}">${escapeHtml(cat)}</button>
+          `).join('')}
+        </div>
+      ` : `<div class="small muted-text" style="margin-bottom:8px;">Resultados da busca por "${escapeHtml(this.state.searchQuery)}" (${visibleTypes.length}):</div>`}
+
+      <div class="pill-wrap" style="margin-top:10px;">
+        ${visibleTypes.map((c) => `
+          <button type="button" class="pill-btn pill-sm ${c.id === this.state.chordTypeId ? 'active' : ''}" data-type="${escapeHtml(c.id)}" title="${escapeHtml(c.name)}">
+            ${escapeHtml(rootName + c.symbol)}
+          </button>
+        `).join('')}
+        ${!visibleTypes.length ? '<span class="muted-text small">Nenhum tipo encontrado.</span>' : ''}
+      </div>
+    `;
+  },
+
+  render(container, app) {
+    this._lastContainer = container;
+    if (this._stageA11yCleanup) {
+      this._stageA11yCleanup();
+      this._stageA11yCleanup = null;
+    }
+
+    const tuning = Theory.getTuning();
+    const ct = Theory.getChordType(this.state.chordTypeId);
+    const allVoicings = ChordEngine.getVoicings(this.state.rootPc, this.state.chordTypeId, tuning);
+    const filtered = this.getFilteredVoicings();
+
+    if (this._pendingShapeFrets) {
+      const targetFrets = this._pendingShapeFrets;
+      const matchIdx = filtered.findIndex(
+        (v) => v.frets.length === targetFrets.length && v.frets.every((f, i) => f === targetFrets[i])
+      );
+      if (matchIdx >= 0) this.state.selectedShapeIdx = matchIdx;
+      this._pendingShapeFrets = null;
+    }
+
+    if (this.state.selectedShapeIdx >= filtered.length || this.state.selectedShapeIdx < 0) {
+      this.state.selectedShapeIdx = 0;
+    }
+    const active = filtered[this.state.selectedShapeIdx] || null;
+    const chordNotes = Theory.getChordNotes(this.state.rootPc, this.state.chordTypeId);
+    const inversions = Theory.getInversions(this.state.rootPc, this.state.chordTypeId);
+    const baseName = Theory.getChordDisplayName(this.state.rootPc, this.state.chordTypeId);
+    const rootName = Theory.pcToNote(this.state.rootPc, Theory.useFlatsForRoot(this.state.rootPc, this.state.chordTypeId));
+
+    const favChordId = `chord_${this.state.rootPc}_${this.state.chordTypeId}`;
+    const isFavChord = Storage.isFavorite('chords', favChordId);
+    const isFavShape = active ? Storage.isFavorite('shapes', active.id) : false;
+
+    const categories = [...new Set(Theory.getChordTypes().map((c) => c.category))];
+    if (!categories.includes(this.state.activeCategory)) this.state.activeCategory = categories[0];
 
     const activeFilterCount = this.getActiveFilterCount();
 
@@ -125,7 +197,7 @@ export const ModChords = {
         </div>
         <div class="header-badges">
           <span class="badge badge-gold">${filtered.length} de ${allVoicings.length} shapes</span>
-          <button id="btn-toggle-filters" class="btn ${this.state.showFilters || activeFilterCount ? 'btn-gold-active' : 'btn-ghost'} btn-sm">
+          <button type="button" id="btn-toggle-filters" class="btn ${this.state.showFilters || activeFilterCount ? 'btn-gold-active' : 'btn-ghost'} btn-sm" aria-expanded="${this.state.showFilters}" aria-controls="chord-filters-panel">
             ${icon('filter', 14)}
             <span>Filtros${activeFilterCount ? ` (${activeFilterCount})` : ''}</span>
           </button>
@@ -136,10 +208,10 @@ export const ModChords = {
       <section class="card selector-card">
         <div class="selector-row">
           <div class="selector-group">
-            <label class="field-label">Tônica</label>
+            <span class="field-label">Tônica</span>
             <div class="pill-grid root-pills">
               ${Theory.getAllRoots().map((r) => `
-                <button class="pill-btn ${r.pc === this.state.rootPc ? 'active' : ''}" data-root="${r.pc}">
+                <button type="button" class="pill-btn ${r.pc === this.state.rootPc ? 'active' : ''}" data-root="${r.pc}">
                   ${r.short || r.label}
                 </button>
               `).join('')}
@@ -149,35 +221,22 @@ export const ModChords = {
             <label class="field-label" for="chord-type-search">Buscar tipo</label>
             <div class="input-icon-wrap">
               ${icon('search', 14, 'input-leading-icon')}
-              <input type="search" id="chord-type-search" class="input-control has-icon" placeholder="maj7, sus4, m7b5, 9..." value="${this.state.searchQuery}">
+              <input type="search" id="chord-type-search" class="input-control has-icon" placeholder="maj7, sus4, m7b5, 9..." value="${escapeHtml(this.state.searchQuery)}">
             </div>
           </div>
         </div>
 
-        ${!q ? `
-          <div class="segmented-tabs" role="tablist">
-            ${categories.map((cat) => `
-              <button class="seg-tab ${cat === this.state.activeCategory ? 'active' : ''}" data-cat="${cat}">${cat}</button>
-            `).join('')}
-          </div>
-        ` : `<div class="small muted-text" style="margin-bottom:8px;">Resultados da busca por "${this.state.searchQuery}" (${visibleTypes.length}):</div>`}
-
-        <div class="pill-wrap" style="margin-top:10px;">
-          ${visibleTypes.map((c) => `
-            <button class="pill-btn pill-sm ${c.id === this.state.chordTypeId ? 'active' : ''}" data-type="${c.id}" title="${c.name}">
-              ${rootName}${c.symbol}
-            </button>
-          `).join('')}
-          ${!visibleTypes.length ? '<span class="muted-text small">Nenhum tipo encontrado.</span>' : ''}
+        <div id="chord-type-picker-area">
+          ${this.renderChordTypePickerInnerHTML(categories, rootName)}
         </div>
       </section>
 
       <!-- Collapsible Advanced Filters -->
       ${this.state.showFilters ? `
-        <section class="card filters-card">
+        <section class="card filters-card" id="chord-filters-panel">
           <div class="filters-grid">
             <div class="filter-item">
-              <label class="field-label">Dificuldade</label>
+              <label class="field-label" for="f-difficulty">Dificuldade</label>
               <select id="f-difficulty" class="select-control">
                 <option value="all" ${this.state.filters.difficulty === 'all' ? 'selected' : ''}>Todas</option>
                 <option value="Fácil" ${this.state.filters.difficulty === 'Fácil' ? 'selected' : ''}>Fácil</option>
@@ -186,7 +245,7 @@ export const ModChords = {
               </select>
             </div>
             <div class="filter-item">
-              <label class="field-label">Nº de Dedos</label>
+              <label class="field-label" for="f-fingers">Nº de Dedos</label>
               <select id="f-fingers" class="select-control">
                 <option value="all" ${this.state.filters.fingers === 'all' ? 'selected' : ''}>Todos</option>
                 <option value="1" ${this.state.filters.fingers === '1' ? 'selected' : ''}>1 dedo</option>
@@ -196,7 +255,7 @@ export const ModChords = {
               </select>
             </div>
             <div class="filter-item">
-              <label class="field-label">Pestana</label>
+              <label class="field-label" for="f-barre">Pestana</label>
               <select id="f-barre" class="select-control">
                 <option value="all" ${this.state.filters.barre === 'all' ? 'selected' : ''}>Com ou sem</option>
                 <option value="no" ${this.state.filters.barre === 'no' ? 'selected' : ''}>Sem pestana</option>
@@ -204,7 +263,7 @@ export const ModChords = {
               </select>
             </div>
             <div class="filter-item">
-              <label class="field-label">Região do Braço</label>
+              <label class="field-label" for="f-region">Região do Braço</label>
               <select id="f-region" class="select-control">
                 <option value="all" ${this.state.filters.region === 'all' ? 'selected' : ''}>Todo o braço</option>
                 <option value="open" ${this.state.filters.region === 'open' ? 'selected' : ''}>Aberto (0–4)</option>
@@ -214,14 +273,14 @@ export const ModChords = {
               </select>
             </div>
             <div class="filter-item">
-              <label class="field-label">Sistema CAGED</label>
+              <label class="field-label" for="f-caged">Sistema CAGED</label>
               <select id="f-caged" class="select-control">
                 <option value="all" ${this.state.filters.caged === 'all' ? 'selected' : ''}>Todos</option>
                 ${['C', 'A', 'G', 'E', 'D'].map((l) => `<option value="${l}" ${this.state.filters.caged === l ? 'selected' : ''}>CAGED ${l}</option>`).join('')}
               </select>
             </div>
             <div class="filter-item">
-              <label class="field-label">Inversão</label>
+              <label class="field-label" for="f-inversion">Inversão</label>
               <select id="f-inversion" class="select-control">
                 <option value="all" ${this.state.filters.inversion === 'all' ? 'selected' : ''}>Todas</option>
                 <option value="0" ${this.state.filters.inversion === '0' ? 'selected' : ''}>Fundamental</option>
@@ -231,7 +290,7 @@ export const ModChords = {
               </select>
             </div>
             <div class="filter-actions">
-              <button id="btn-reset-filters" class="btn btn-ghost btn-sm">${icon('rotateCcw', 13)} Limpar</button>
+              <button type="button" id="btn-reset-filters" class="btn btn-ghost btn-sm">${icon('rotateCcw', 13)} Limpar</button>
             </div>
           </div>
         </section>
@@ -243,27 +302,27 @@ export const ModChords = {
           <div class="chord-hero-top">
             <div>
               <div class="chord-title-row">
-                <h3 class="chord-big-name">${active.symbol}</h3>
-                <span class="badge badge-accent">${ct.name}</span>
-                <span class="badge badge-info">${ct.formula}</span>
+                <h3 class="chord-big-name">${escapeHtml(active.symbol)}</h3>
+                <span class="badge badge-accent">${escapeHtml(ct.name)}</span>
+                <span class="badge badge-info">${escapeHtml(ct.formula)}</span>
                 ${active.caged ? `<span class="badge" style="background:${Theory.getCagedColor(active.caged)}22;color:${Theory.getCagedColor(active.caged)};border:1px solid ${Theory.getCagedColor(active.caged)}55">CAGED ${active.caged}</span>` : ''}
               </div>
               <div class="pill-wrap" style="margin-top:6px;">
-                ${chordNotes.map((n) => `<span class="note-pill" style="background:${n.color}20;color:${n.color};border-color:${n.color}45">${n.note} <small>${n.short}</small></span>`).join('')}
+                ${chordNotes.map((n) => `<span class="note-pill" style="--pill-c:${n.color}">${escapeHtml(n.note)} <small>${escapeHtml(n.short)}</small></span>`).join('')}
                 <span class="divider-v"></span>
                 ${inversions.map((inv) => `
-                  <button class="inv-chip ${this.state.filters.inversion === String(inv.index) ? 'active' : ''}" data-inv="${inv.index}" title="${inv.label}">${inv.symbol}</button>
+                  <button type="button" class="inv-chip ${this.state.filters.inversion === String(inv.index) ? 'active' : ''}" data-inv="${inv.index}" title="${escapeHtml(inv.label)}">${escapeHtml(inv.symbol)}</button>
                 `).join('')}
               </div>
             </div>
 
             <div class="action-bar stable-actions">
-              <button id="btn-strum-chord" class="btn btn-primary btn-play-toggle">${icon(this.state.isPlaying ? 'stop' : 'play', 14)}<span>${this.state.isPlaying ? 'Parar' : 'Tocar'}</span></button>
-              <button id="btn-loop-chord" class="btn ${this.state.loopPlay ? 'btn-gold-active' : 'btn-ghost'} btn-sm">${icon('repeat', 14)} Loop</button>
-              <button id="btn-chord-stage" class="btn btn-ghost btn-sm" title="Modo Palco horizontal">${icon('maximize', 14)} Modo Palco</button>
-              <button id="btn-fav-chord" class="btn ${isFavChord ? 'btn-gold-active' : 'btn-ghost'} btn-icon" title="${isFavChord ? 'Remover dos favoritos' : 'Favoritar acorde'}">${icon(isFavChord ? 'starFilled' : 'favorites', 15)}</button>
-              <button id="btn-export-chord-png" class="btn btn-ghost btn-sm">${icon('image', 14)} PNG</button>
-              <button id="btn-export-chord-pdf" class="btn btn-ghost btn-sm">${icon('fileText', 14)} PDF</button>
+              <button type="button" id="btn-strum-chord" class="btn btn-primary btn-play-toggle">${icon(this.state.isPlaying ? 'stop' : 'play', 14)}<span>${this.state.isPlaying ? 'Parar' : 'Tocar'}</span></button>
+              <button type="button" id="btn-loop-chord" class="btn ${this.state.loopPlay ? 'btn-gold-active' : 'btn-ghost'} btn-sm" aria-pressed="${this.state.loopPlay}">${icon('repeat', 14)} Loop</button>
+              <button type="button" id="btn-chord-stage" class="btn btn-ghost btn-sm" title="Modo Palco horizontal">${icon('maximize', 14)} Modo Palco</button>
+              <button type="button" id="btn-fav-chord" class="btn ${isFavChord ? 'btn-gold-active' : 'btn-ghost'} btn-icon" aria-label="${isFavChord ? 'Remover dos favoritos' : 'Favoritar acorde'}" title="${isFavChord ? 'Remover dos favoritos' : 'Favoritar acorde'}">${icon(isFavChord ? 'starFilled' : 'favorites', 15)}</button>
+              <button type="button" id="btn-export-chord-png" class="btn btn-ghost btn-sm">${icon('image', 14)} PNG</button>
+              <button type="button" id="btn-export-chord-pdf" class="btn btn-ghost btn-sm">${icon('fileText', 14)} PDF</button>
             </div>
           </div>
 
@@ -273,17 +332,17 @@ export const ModChords = {
           <!-- Shape Navigation + Detail View Tabs -->
           <div class="shape-nav-bar" style="margin-top:14px;">
             <div class="shape-nav-left">
-              <button id="btn-prev-shape" class="btn btn-ghost btn-icon-sm" ${filtered.length <= 1 ? 'disabled' : ''} aria-label="Shape anterior">${icon('chevronLeft', 15)}</button>
+              <button type="button" id="btn-prev-shape" class="btn btn-ghost btn-icon-sm" ${filtered.length <= 1 ? 'disabled' : ''} aria-label="Shape anterior">${icon('chevronLeft', 15)}</button>
               <span class="shape-counter">Shape <strong>${this.state.selectedShapeIdx + 1}</strong> / ${filtered.length}</span>
-              <button id="btn-next-shape" class="btn btn-ghost btn-icon-sm" ${filtered.length <= 1 ? 'disabled' : ''} aria-label="Próximo shape">${icon('chevronRight', 15)}</button>
-              <span class="shape-label-badge">${active.label}</span>
-              <span class="badge badge-muted">${active.difficulty} · ${active.fingerCount} dedos</span>
+              <button type="button" id="btn-next-shape" class="btn btn-ghost btn-icon-sm" ${filtered.length <= 1 ? 'disabled' : ''} aria-label="Próximo shape">${icon('chevronRight', 15)}</button>
+              <span class="shape-label-badge">${escapeHtml(active.label)}</span>
+              <span class="badge badge-muted">${escapeHtml(active.difficulty)} · ${active.fingerCount} dedos</span>
             </div>
 
-            <div class="segmented-tabs compact">
-              <button class="seg-tab ${this.state.detailTab === 'diagrams' ? 'active' : ''}" data-dtab="diagrams">Diagramas &amp; Tab</button>
-              <button class="seg-tab ${this.state.detailTab === 'fingering' ? 'active' : ''}" data-dtab="fingering">Notas &amp; Digitação</button>
-              <button class="seg-tab ${this.state.detailTab === 'ai' ? 'active' : ''}" data-dtab="ai">${icon('sparkles', 13)} IA Musical</button>
+            <div class="segmented-tabs compact" role="tablist" aria-label="Visualização do acorde">
+              <button type="button" class="seg-tab ${this.state.detailTab === 'diagrams' ? 'active' : ''}" role="tab" aria-selected="${this.state.detailTab === 'diagrams'}" data-dtab="diagrams">Diagramas &amp; Tab</button>
+              <button type="button" class="seg-tab ${this.state.detailTab === 'fingering' ? 'active' : ''}" role="tab" aria-selected="${this.state.detailTab === 'fingering'}" data-dtab="fingering">Notas &amp; Digitação</button>
+              <button type="button" class="seg-tab ${this.state.detailTab === 'ai' ? 'active' : ''}" role="tab" aria-selected="${this.state.detailTab === 'ai'}" data-dtab="ai">${icon('sparkles', 13)} IA Musical</button>
             </div>
           </div>
 
@@ -293,16 +352,16 @@ export const ModChords = {
               <div class="subcard diagram-box">
                 <div class="card-header-row" style="margin-bottom:4px;">
                   <h4 class="subcard-title" style="margin:0;">Diagrama Vertical</h4>
-                  <button id="btn-save-shape" class="btn ${isFavShape ? 'btn-gold-active' : 'btn-ghost'} btn-xs">${icon(isFavShape ? 'starFilled' : 'favorites', 12)} ${isFavShape ? 'Salvo' : 'Salvar Shape'}</button>
+                  <button type="button" id="btn-save-shape" class="btn ${isFavShape ? 'btn-gold-active' : 'btn-ghost'} btn-xs">${icon(isFavShape ? 'starFilled' : 'favorites', 12)} ${isFavShape ? 'Salvo' : 'Salvar Shape'}</button>
                 </div>
                 <div class="svg-center">${renderVerticalChordSVG(active, { id: 'chord-vert-svg' })}</div>
-                <div class="meta-foot">Casas <code>${active.minFret}–${active.maxFret}</code> · ${active.region}</div>
+                <div class="meta-foot">Casas <code>${active.minFret}–${active.maxFret}</code> · ${escapeHtml(active.region)}</div>
               </div>
 
               <div class="subcard diagram-box">
                 <div class="card-header-row" style="margin-bottom:4px;">
                   <h4 class="subcard-title" style="margin:0;">Diagrama Horizontal &amp; Tablatura</h4>
-                  <button id="btn-open-fretboard" class="btn btn-ghost btn-xs">${icon('fretboard', 13)} Ver no Braço</button>
+                  <button type="button" id="btn-open-fretboard" class="btn btn-ghost btn-xs">${icon('fretboard', 13)} Ver no Braço</button>
                 </div>
                 <div class="svg-center">${renderHorizontalChordSVG(active, { id: 'chord-horiz-svg' })}</div>
                 <div class="tab-wrapper">${renderTablatureHTML(active)}</div>
@@ -317,7 +376,7 @@ export const ModChords = {
               <div class="pressed-summary">
                 <span class="theory-label">Notas pressionadas (grave → agudo):</span>
                 <div class="pill-wrap">
-                  ${active.stringNotes.filter((n) => !n.muted).map((n) => `<span class="note-pill" style="background:${n.color}22;color:${n.color};border-color:${n.color}55">${n.note} <small>(${n.short})</small></span>`).join('')}
+                  ${active.stringNotes.filter((n) => !n.muted).map((n) => `<span class="note-pill" style="--pill-c:${n.color}">${escapeHtml(n.note)} <small>(${escapeHtml(n.short)})</small></span>`).join('')}
                 </div>
               </div>
             </div>
@@ -329,43 +388,43 @@ export const ModChords = {
         <!-- All Available Shapes Strip -->
         <section class="card">
           <div class="card-header-row">
-            <h3 class="section-title">Todos os Shapes de ${baseName} (${filtered.length})</h3>
+            <h3 class="section-title">Todos os Shapes de ${escapeHtml(baseName)} (${filtered.length})</h3>
             <span class="muted-text small">Clique em qualquer diagrama para trocar e ouvir</span>
           </div>
           <div class="shapes-gallery">
             ${filtered.map((v, idx) => `
-              <button class="shape-thumb ${idx === this.state.selectedShapeIdx ? 'active' : ''}" data-shape-idx="${idx}">
+              <button type="button" class="shape-thumb ${idx === this.state.selectedShapeIdx ? 'active' : ''}" data-shape-idx="${idx}">
                 <div class="thumb-head">
                   <span class="thumb-num">Shape ${idx + 1}</span>
                   ${v.caged ? `<span class="caged-dot" style="background:${Theory.getCagedColor(v.caged)}">${v.caged}</span>` : ''}
                 </div>
                 ${renderVerticalChordSVG(v, { compact: true })}
-                <div class="thumb-foot">${v.label}</div>
+                <div class="thumb-foot">${escapeHtml(v.label)}</div>
               </button>
             `).join('')}
           </div>
         </section>
 
         ${this.state.stageMode ? `
-          <div class="stage-overlay" role="dialog" aria-modal="true" aria-label="Modo Palco — ${baseName}">
+          <div class="stage-overlay" id="chord-stage-overlay" role="dialog" aria-modal="true" aria-label="Modo Palco — ${escapeHtml(baseName)}">
             <div class="stage-header">
               <div>
-                <h2 class="stage-title">${baseName} (${ct.name}) · ${ct.formula}</h2>
-                <p class="muted-text small">Clique em qualquer shape horizontal abaixo para ouvir na cadência atual (${RhythmEngine.bpm} BPM).</p>
+                <h2 class="stage-title">${escapeHtml(baseName)} (${escapeHtml(ct.name)}) · ${escapeHtml(ct.formula)}</h2>
+                <p class="muted-text small">Clique ou pressione Enter em qualquer shape abaixo para ouvir na cadência atual (${RhythmEngine.bpm} BPM).</p>
               </div>
               <div class="action-bar stable-actions">
-                <button id="stage-chord-close" class="btn btn-ghost">${icon('minimize', 15)} Sair do Palco</button>
+                <button type="button" id="stage-chord-close" class="btn btn-ghost">${icon('minimize', 15)} Sair do Palco</button>
               </div>
             </div>
             <div class="stage-chords-grid">
               ${filtered.slice(0, 8).map((v, idx) => `
-                <div class="stage-chord-card ${idx === this.state.selectedShapeIdx ? 'playing' : ''} stage-ch-play" data-sidx="${idx}" style="cursor:pointer;">
+                <div class="stage-chord-card stage-ch-play" data-sidx="${idx}" tabindex="0" role="button" aria-label="Tocar ${escapeHtml(v.symbol)} — Shape ${idx + 1} (${escapeHtml(v.label)})" style="cursor:pointer;">
                   <div class="stage-chord-head">
                     <span class="badge badge-muted">Shape ${idx + 1}</span>
                     ${v.caged ? `<span class="caged-dot" style="background:${Theory.getCagedColor(v.caged)}">${v.caged}</span>` : ''}
                   </div>
                   ${renderVerticalChordSVG(v, { compact: false })}
-                  <div class="small muted-text" style="margin-bottom:6px;">${v.label}</div>
+                  <div class="small muted-text" style="margin-bottom:6px;">${escapeHtml(v.label)}</div>
                   ${renderStageCadenceBoxHTML(getPresetSteps(AudioEngine.chordCadence), { activeStep: -1, cardKey: String(idx) })}
                 </div>
               `).join('')}
@@ -376,12 +435,12 @@ export const ModChords = {
         <section class="card empty-state">
           <h3>Nenhum shape encontrado com os filtros atuais</h3>
           <p class="muted-text">Ajuste ou limpe os filtros para visualizar todas as posições.</p>
-          <button id="btn-empty-reset" class="btn btn-primary" style="margin-top:12px;">${icon('rotateCcw', 14)} Limpar Filtros</button>
+          <button type="button" id="btn-empty-reset" class="btn btn-primary" style="margin-top:12px;">${icon('rotateCcw', 14)} Limpar Filtros</button>
         </section>
       `}
     `;
 
-    this.bindEvents(container, app, filtered, active, baseName, ct);
+    this.bindEvents(container, app, filtered, active, baseName, ct, categories, rootName, tuning);
   },
 
   renderAIContent(rootPc, chordTypeId) {
@@ -395,13 +454,13 @@ export const ModChords = {
             ${scales.map((s) => `
               <div class="ai-item">
                 <div class="ai-item-head">
-                  <strong>${s.title}</strong>
+                  <strong>${escapeHtml(s.title)}</strong>
                   <span class="badge badge-success">${s.match}%</span>
                 </div>
-                <p class="muted-text small">${s.mood}</p>
+                <p class="muted-text small">${escapeHtml(s.mood)}</p>
                 <div class="ai-item-foot">
-                  <span class="small">Tensões: <code>${s.tensions.join(', ') || 'Direta'}</code></span>
-                  <button class="btn btn-ghost btn-xs ai-open-scale" data-root="${s.rootPc}" data-scale="${s.scaleId}">Abrir ${icon('arrowRight', 12)}</button>
+                  <span class="small">Tensões: <code>${escapeHtml(s.tensions.join(', ') || 'Direta')}</code></span>
+                  <button type="button" class="btn btn-ghost btn-xs ai-open-scale" data-root="${s.rootPc}" data-scale="${escapeHtml(s.scaleId)}">Abrir ${icon('arrowRight', 12)}</button>
                 </div>
               </div>
             `).join('')}
@@ -413,12 +472,12 @@ export const ModChords = {
             ${subs.map((sub) => `
               <div class="ai-item">
                 <div class="ai-item-head">
-                  <strong>${sub.chord}</strong>
-                  <span class="badge badge-info">${sub.type}</span>
+                  <strong>${escapeHtml(sub.chord)}</strong>
+                  <span class="badge badge-info">${escapeHtml(sub.type)}</span>
                 </div>
-                <p class="muted-text small">${sub.explanation}</p>
+                <p class="muted-text small">${escapeHtml(sub.explanation)}</p>
                 <div class="ai-item-foot">
-                  <button class="btn btn-ghost btn-xs ai-open-chord" data-root="${sub.rootPc}" data-type="${sub.chordTypeId}">Ver acorde ${icon('arrowRight', 12)}</button>
+                  <button type="button" class="btn btn-ghost btn-xs ai-open-chord" data-root="${sub.rootPc}" data-type="${escapeHtml(sub.chordTypeId)}">Ver acorde ${icon('arrowRight', 12)}</button>
                 </div>
               </div>
             `).join('')}
@@ -428,19 +487,32 @@ export const ModChords = {
     `;
   },
 
-  bindEvents(container, app, filtered, active, baseName, ct) {
-    bindPlaybackControls(container, { mode: 'chord', idPrefix: 'ch-pb' });
-
-    container.querySelector('#btn-toggle-filters')?.addEventListener('click', () => {
-      this.state.showFilters = !this.state.showFilters;
-      this.render(container, app);
-    });
-
-    container.querySelectorAll('[data-cat]').forEach((btn) => {
+  bindTypePickerEvents(container, app) {
+    const picker = container.querySelector('#chord-type-picker-area');
+    if (!picker) return;
+    picker.querySelectorAll('[data-cat]').forEach((btn) => {
       btn.addEventListener('click', () => {
         this.state.activeCategory = btn.dataset.cat;
         this.render(container, app);
       });
+    });
+    picker.querySelectorAll('[data-type]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.stopPlayback(container);
+        this.state.chordTypeId = btn.dataset.type;
+        this.state.selectedShapeIdx = 0;
+        this.render(container, app);
+      });
+    });
+  },
+
+  bindEvents(container, app, filtered, active, baseName, ct, categories, rootName, tuning) {
+    bindPlaybackControls(container, { mode: 'chord', idPrefix: 'ch-pb' });
+    this.bindTypePickerEvents(container, app);
+
+    container.querySelector('#btn-toggle-filters')?.addEventListener('click', () => {
+      this.state.showFilters = !this.state.showFilters;
+      this.render(container, app);
     });
 
     container.querySelectorAll('[data-dtab]').forEach((btn) => {
@@ -453,16 +525,8 @@ export const ModChords = {
     container.querySelectorAll('[data-root]').forEach((btn) => {
       if (btn.classList.contains('ai-open-scale') || btn.classList.contains('ai-open-chord')) return;
       btn.addEventListener('click', () => {
+        this.stopPlayback(container);
         this.state.rootPc = Number(btn.dataset.root);
-        this.state.selectedShapeIdx = 0;
-        this.render(container, app);
-      });
-    });
-
-    container.querySelectorAll('[data-type]').forEach((btn) => {
-      if (btn.classList.contains('ai-open-chord')) return;
-      btn.addEventListener('click', () => {
-        this.state.chordTypeId = btn.dataset.type;
         this.state.selectedShapeIdx = 0;
         this.render(container, app);
       });
@@ -472,17 +536,17 @@ export const ModChords = {
     if (searchInput) {
       searchInput.addEventListener('input', (e) => {
         this.state.searchQuery = e.target.value;
-        this.render(container, app);
-        const el = container.querySelector('#chord-type-search');
-        if (el) {
-          el.focus();
-          el.setSelectionRange(el.value.length, el.value.length);
+        const picker = container.querySelector('#chord-type-picker-area');
+        if (picker) {
+          picker.innerHTML = this.renderChordTypePickerInnerHTML(categories, rootName);
+          this.bindTypePickerEvents(container, app);
         }
       });
     }
 
     const bindSelect = (id, key) => {
       container.querySelector(id)?.addEventListener('change', (e) => {
+        this.stopPlayback(container);
         this.state.filters[key] = e.target.value;
         this.state.selectedShapeIdx = 0;
         this.render(container, app);
@@ -496,6 +560,7 @@ export const ModChords = {
     bindSelect('#f-inversion', 'inversion');
 
     const resetFilters = () => {
+      this.stopPlayback(container);
       this.state.filters = { difficulty: 'all', fingers: 'all', barre: 'all', region: 'all', caged: 'all', inversion: 'all' };
       this.state.selectedShapeIdx = 0;
       this.render(container, app);
@@ -505,6 +570,7 @@ export const ModChords = {
 
     container.querySelectorAll('.inv-chip').forEach((chip) => {
       chip.addEventListener('click', () => {
+        this.stopPlayback(container);
         const val = chip.dataset.inv;
         this.state.filters.inversion = this.state.filters.inversion === val ? 'all' : val;
         this.state.selectedShapeIdx = 0;
@@ -514,55 +580,95 @@ export const ModChords = {
 
     container.querySelector('#btn-loop-chord')?.addEventListener('click', () => {
       this.state.loopPlay = !this.state.loopPlay;
+      if (this.state.isPlaying) {
+        AudioEngine.isLooping = this.state.loopPlay;
+      }
       this.render(container, app);
     });
 
+    const closeStage = () => {
+      this.stopPlayback(container);
+      this.state.stageMode = false;
+      this.render(container, app);
+    };
+
     container.querySelector('#btn-chord-stage')?.addEventListener('click', () => {
+      this.stopPlayback(container);
       this.state.stageMode = true;
       this.render(container, app);
     });
-    container.querySelector('#stage-chord-close')?.addEventListener('click', () => {
-      this.state.stageMode = false;
-      this.render(container, app);
-    });
-    container.querySelectorAll('.stage-ch-play').forEach((card) => {
-      card.addEventListener('click', () => {
-        const idx = Number(card.dataset.sidx);
-        this.state.selectedShapeIdx = idx;
-        const v = filtered[idx];
-        if (v) {
-          AudioEngine.playChordWithCadence(v.stringNotes.filter((n) => !n.muted).map((n) => n.midi), {
-            bpm: RhythmEngine.bpm,
-            cadence: AudioEngine.chordCadence,
-            loop: false,
-            onBeatStep: (stepIdx) => {
-              container.querySelectorAll('.stage-cadence-box').forEach((box) => {
-                const isTarget = box.dataset.stageCadKey === String(idx);
-                box.querySelectorAll('.mini-strum-cell').forEach((cell) => {
-                  cell.classList.toggle('is-now', isTarget && Number(cell.dataset.msStep) === stepIdx);
-                });
-              });
-            },
-            onEnd: () => {
-              container.querySelectorAll('.mini-strum-cell').forEach((c) => c.classList.remove('is-now'));
-            },
-          });
+    container.querySelector('#stage-chord-close')?.addEventListener('click', closeStage);
+
+    const stageOverlay = container.querySelector('#chord-stage-overlay');
+    if (stageOverlay) {
+      this._stageA11yCleanup = attachModalAccessibility(stageOverlay, {
+        onClose: closeStage,
+        initialFocus: stageOverlay.querySelector('#stage-chord-close'),
+      });
+    }
+
+    const playStageCard = (card) => {
+      const idx = Number(card.dataset.sidx);
+      this.state.selectedShapeIdx = idx;
+      const v = filtered[idx];
+      if (!v) return;
+      const steps = getPresetSteps(AudioEngine.chordCadence);
+      const eighthMs = Math.max(85, Math.round((60 / RhythmEngine.bpm / 2) * 1000));
+      const totalMs = Math.max(200, eighthMs * steps.length);
+
+      container.querySelectorAll('.stage-ch-play').forEach((el, i) => {
+        el.classList.remove('playing');
+        if (i === idx) {
+          el.style.setProperty('--sweep-dur', `${totalMs}ms`);
+          void el.offsetWidth;
+          el.classList.add('playing');
         }
-        container.querySelectorAll('.stage-ch-play').forEach((el, i) => el.classList.toggle('playing', i === idx));
+      });
+
+      AudioEngine.playChordWithCadence(v.stringNotes.filter((n) => !n.muted).map((n) => n.midi), {
+        bpm: RhythmEngine.bpm,
+        cadence: AudioEngine.chordCadence,
+        loop: false,
+        onBeatStep: (stepIdx) => {
+          container.querySelectorAll('.stage-cadence-box').forEach((box) => {
+            const isTarget = box.dataset.stageCadKey === String(idx);
+            box.querySelectorAll('.mini-strum-cell').forEach((cell) => {
+              cell.classList.remove('is-now');
+              if (isTarget && !cell.classList.contains('is-rest') && Number(cell.dataset.msStep) === stepIdx) {
+                cell.style.setProperty('--sweep-dur', `${eighthMs}ms`);
+                void cell.offsetWidth;
+                cell.classList.add('is-now');
+              }
+            });
+          });
+        },
+        onEnd: () => {
+          container.querySelectorAll('.mini-strum-cell.is-now').forEach((c) => c.classList.remove('is-now'));
+          container.querySelectorAll('.stage-ch-play.playing').forEach((el) => el.classList.remove('playing'));
+        },
+      });
+    };
+
+    container.querySelectorAll('.stage-ch-play').forEach((card) => {
+      card.addEventListener('click', () => playStageCard(card));
+      card.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          playStageCard(card);
+        }
       });
     });
 
     container.querySelector('#btn-strum-chord')?.addEventListener('click', () => {
       if (!active) return;
       if (this.state.isPlaying) {
-        AudioEngine.stopSequence();
-        this.state.isPlaying = false;
-        this.render(container, app);
+        this.stopPlayback(container);
         return;
       }
       const midis = active.stringNotes.filter((n) => !n.muted).map((n) => n.midi);
       this.state.isPlaying = true;
-      this.render(container, app);
+      const playBtn = container.querySelector('#btn-strum-chord');
+      if (playBtn) playBtn.innerHTML = `${icon('stop', 14)}<span>Parar</span>`;
       AudioEngine.playChordWithCadence(midis, {
         bpm: RhythmEngine.bpm,
         cadence: AudioEngine.chordCadence,
@@ -597,6 +703,7 @@ export const ModChords = {
         subtitle: `Casas: ${active.frets.map((f) => (f < 0 ? 'x' : f)).join('-')}`,
         rootPc: active.rootPc,
         chordTypeId: active.chordTypeId,
+        tuningId: tuning.id,
         frets: active.frets,
       });
       app.toast(added ? 'Shape salvo nos Favoritos!' : 'Shape removido dos Favoritos.');
@@ -604,16 +711,19 @@ export const ModChords = {
     });
 
     container.querySelector('#btn-prev-shape')?.addEventListener('click', () => {
+      this.stopPlayback(container);
       this.state.selectedShapeIdx = (this.state.selectedShapeIdx - 1 + filtered.length) % filtered.length;
       this.render(container, app);
     });
     container.querySelector('#btn-next-shape')?.addEventListener('click', () => {
+      this.stopPlayback(container);
       this.state.selectedShapeIdx = (this.state.selectedShapeIdx + 1) % filtered.length;
       this.render(container, app);
     });
 
     container.querySelectorAll('.shape-thumb').forEach((btn) => {
       btn.addEventListener('click', () => {
+        this.stopPlayback(container);
         this.state.selectedShapeIdx = Number(btn.dataset.shapeIdx);
         this.render(container, app);
         const v = filtered[this.state.selectedShapeIdx];
@@ -641,11 +751,15 @@ export const ModChords = {
       });
     });
 
-    container.querySelector('#btn-export-chord-png')?.addEventListener('click', () => {
+    container.querySelector('#btn-export-chord-png')?.addEventListener('click', async () => {
       const svg = container.querySelector('#chord-vert-svg');
       if (svg && active) {
-        ExportTools.exportSvgAsPng(svg, `acorde-${active.symbol.replace(/[^a-zA-Z0-9]/g, '_')}.png`, `${active.symbol} — ${active.label}`);
-        app.toast('Diagrama exportado em PNG!');
+        const ok = await ExportTools.exportSvgAsPng(
+          svg,
+          `${sanitizeFilename(`acorde-${active.symbol}`)}.png`,
+          `${active.symbol} — ${active.label}`
+        );
+        app.toast(ok ? 'Diagrama exportado em PNG!' : 'Não foi possível exportar o PNG.');
       } else {
         app.toast('Abra a aba "Diagramas & Tab" para exportar o PNG.');
       }

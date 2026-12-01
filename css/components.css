@@ -94,13 +94,15 @@
 .btn-primary {
   background: linear-gradient(135deg, var(--accent-gold), #ea580c);
   border-color: transparent;
-  color: #ffffff;
+  color: var(--text-on-accent);
   font-weight: 700;
   box-shadow: 0 3px 12px rgba(245, 158, 11, 0.28);
 }
 
-[data-theme="dark"] .btn-primary {
-  color: #090d16;
+[data-theme="light"] .btn-primary {
+  background: linear-gradient(135deg, #b45309, #c2410c);
+  color: #ffffff;
+  box-shadow: 0 3px 10px rgba(180, 83, 9, 0.24);
 }
 
 .btn-primary:hover:not(:disabled) {
@@ -150,7 +152,7 @@
 .btn-xs { height: 28px; padding: 0 9px; font-size: 12px; gap: 5px; }
 .btn-icon { width: 34px; height: 34px; padding: 0; }
 .btn-icon-sm { width: 30px; height: 30px; padding: 0; }
-.btn-icon-xs { width: 26px; height: 26px; padding: 0; border-radius: 6px; }
+.btn-icon-xs { width: 28px; height: 28px; padding: 0; border-radius: 6px; }
 
 /* Fixed-width Play/Stop toggle prevents sibling buttons from shifting */
 .btn-play-toggle {
@@ -405,7 +407,7 @@
 .modal-overlay {
   position: fixed;
   inset: 0;
-  z-index: 80;
+  z-index: 85;
   background: rgba(2, 6, 23, 0.72);
   backdrop-filter: blur(6px);
   display: flex;
@@ -643,11 +645,23 @@
 .tuner-scale-labels {
   display: flex;
   justify-content: space-between;
+  gap: 8px;
   max-width: 380px;
   margin: 0 auto;
   font-size: 10.5px;
   font-family: var(--font-mono);
   color: var(--text-muted);
+}
+
+.tuner-warning {
+  margin: 10px 0 0;
+  padding: 8px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--accent-gold-soft);
+  border: 1px solid var(--accent-gold);
+  color: var(--accent-gold);
+  font-size: 12px;
+  font-weight: 700;
 }
 
 .tuner-level-wrap {
@@ -682,8 +696,18 @@
   color: var(--text-primary);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-sm);
-  cursor: pointer;
   transition: all var(--transition);
+}
+
+.tuner-str-select-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  width: 100%;
+  padding: 2px 0;
+  color: inherit;
+  cursor: pointer;
 }
 
 .tuner-str-card:hover {
@@ -747,7 +771,7 @@
 }
 
 .pill-sm { height: 30px; padding: 0 10px; font-size: 12px; }
-.pill-xs { height: 26px; padding: 0 8px; font-size: 11.5px; }
+.pill-xs { min-height: 28px; height: auto; padding: 4px 9px; font-size: 11.5px; }
 
 /* Inputs & Selects */
 .input-control,
@@ -759,7 +783,6 @@
   border-radius: var(--radius-sm);
   padding: 0 11px;
   font-size: 13px;
-  outline: none;
   transition: border-color var(--transition);
 }
 
@@ -807,6 +830,36 @@
   color: var(--text-primary);
 }
 
+.note-pill[style*="--pill-c"] {
+  background: color-mix(in srgb, var(--pill-c) 16%, transparent);
+  border-color: color-mix(in srgb, var(--pill-c) 45%, transparent);
+  color: var(--pill-c);
+}
+
+[data-theme="light"] .note-pill[style*="--pill-c"] {
+  background: color-mix(in srgb, var(--pill-c) 14%, #ffffff);
+  border-color: color-mix(in srgb, var(--pill-c) 48%, transparent);
+  color: var(--text-primary);
+}
+
+.note-pill-green {
+  background: var(--accent-green-soft);
+  border-color: rgba(16, 185, 129, 0.42);
+  color: var(--accent-green);
+}
+
+.note-pill-gold {
+  background: var(--accent-gold-soft);
+  border-color: rgba(245, 158, 11, 0.42);
+  color: var(--accent-gold);
+}
+
+.note-pill-blue {
+  background: var(--accent-blue-soft);
+  border-color: rgba(56, 189, 248, 0.42);
+  color: var(--accent-blue);
+}
+
 .selected-note-chip {
   background: var(--accent-gold-soft);
   color: var(--accent-gold);
@@ -827,6 +880,12 @@
 }
 
 /* Tables */
+.table-scroll {
+  width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
 .data-table {
   width: 100%;
   border-collapse: collapse;
@@ -867,6 +926,7 @@
   width: 100%;
   max-width: 320px;
   height: auto;
+  color: var(--text-primary);
 }
 
 .tablature-box {
@@ -943,6 +1003,23 @@
 
 @media (max-width: 820px) {
   .pill-grid.root-pills {
-    grid-template-columns: repeat(6, 1fr);
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 640px) {
+  .pill-grid.root-pills {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 5px;
+  }
+  .pill-grid.root-pills .pill-btn {
+    padding: 0 6px;
+    min-width: 0;
+  }
+  .card {
+    padding: 14px;
+  }
+  .modal-overlay {
+    padding: 24px 10px 18px;
   }
 }

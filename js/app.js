@@ -7,6 +7,7 @@
 import { Theory } from './core/theory.js';
 import { ChordEngine } from './core/chordEngine.js';
 import { Storage } from './core/storage.js';
+import { hasOwn, escapeHtml } from './core/sanitize.js';
 import { AudioEngine, TONE_PRESETS } from './audio/audioEngine.js';
 import { RhythmEngine, DRUM_PRESETS, METRONOME_RHYTHMS } from './audio/rhythmEngine.js';
 import { ExportTools } from './ui/exportTools.js';
@@ -27,7 +28,7 @@ import { ModFavorites } from './modules/modFavorites.js';
 import { ModComposer } from './modules/modComposer.js';
 import { ModJam } from './modules/modJam.js';
 
-const MODULES = {
+const MODULES = Object.assign(Object.create(null), {
   chords: ModChords,
   fretboard: ModFretboard,
   scales: ModScales,
@@ -39,19 +40,24 @@ const MODULES = {
   favorites: ModFavorites,
   composer: ModComposer,
   jam: ModJam,
-};
+});
 
 const App = {
   currentModuleId: 'chords',
   deferredInstallPrompt: null,
   studioOpen: false,
+  _mobileMenuOpen: false,
+
+  getModule(id) {
+    return typeof id === 'string' && hasOwn(MODULES, id) ? MODULES[id] : null;
+  },
 
   async boot() {
     this.hydrateShellIcons();
     await Theory.init();
 
     const prefs = Storage.getPrefs();
-    this.applyTheme(prefs.theme || 'dark');
+    this.applyTheme(prefs.theme === 'light' ? 'light' : 'dark');
     Theory.setTuning(prefs.tuning || 'standard');
     Theory.leftHanded = Boolean(prefs.leftHanded);
     AudioEngine.setTone(prefs.guitarTone || 'acoustic');
@@ -66,20 +72,43 @@ const App = {
     this.initPWA();
     GlobalSearch.init(this);
 
-    const shared = ExportTools.parseShareState();
-    if (shared && shared.m && MODULES[shared.m]) {
-      if (shared.t) {
-        Theory.setTuning(shared.t);
-        document.getElementById('global-tuning').value = Theory.currentTuningId;
-      }
-      this.currentModuleId = shared.m;
-      if (MODULES[shared.m].applyShareParams) {
-        MODULES[shared.m].applyShareParams(shared);
-      }
-    }
+    this.applyHashState(false);
+
+    window.addEventListener('hashchange', () => {
+      this.applyHashState(true);
+    });
+
+    this.syncResponsiveA11y();
+    window.addEventListener('resize', () => this.syncResponsiveA11y());
 
     this.renderCurrentModule();
     this.updateActiveNav();
+  },
+
+  applyHashState(shouldRender = false) {
+    const shared = ExportTools.parseShareState();
+    if (!shared || !shared.m) return;
+    const mod = this.getModule(shared.m);
+    if (!mod) return;
+
+    if (shared.t) {
+      Theory.setTuning(shared.t);
+      const sel = document.getElementById('global-tuning');
+      if (sel) sel.value = Theory.currentTuningId;
+      ChordEngine.clearCache();
+    }
+
+    if (shouldRender && this.currentModuleId !== shared.m) {
+      this.cleanupCurrentModule();
+    }
+    this.currentModuleId = shared.m;
+    if (typeof mod.applyShareParams === 'function') {
+      mod.applyShareParams(shared);
+    }
+    if (shouldRender) {
+      this.updateActiveNav();
+      this.renderCurrentModule();
+    }
   },
 
   hydrateShellIcons() {
@@ -119,46 +148,107 @@ const App = {
     const btn = document.getElementById('btn-lefthanded');
     if (btn) {
       btn.classList.toggle('btn-gold-active', Theory.leftHanded);
+      btn.setAttribute('aria-pressed', String(Theory.leftHanded));
       btn.title = Theory.leftHanded ? 'Modo Canhoto ATIVO (clique para voltar ao Destro)' : 'Ativar Modo Canhoto (espelhar braço e diagramas)';
     }
   },
 
   applyTheme(theme) {
-    document.documentElement.setAttribute('data-theme', theme);
+    const safeTheme = theme === 'light' ? 'light' : 'dark';
+    document.documentElement.setAttribute('data-theme', safeTheme);
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) {
+      metaTheme.setAttribute('content', safeTheme === 'dark' ? '#090d16' : '#f8fafc');
+    }
     const btn = document.getElementById('btn-theme-toggle');
     if (btn) {
-      btn.innerHTML = theme === 'dark' ? icon('sun', 16) : icon('moon', 16);
-      btn.title = theme === 'dark' ? 'Mudar para tema claro' : 'Mudar para tema escuro';
+      btn.innerHTML = safeTheme === 'dark' ? icon('sun', 16) : icon('moon', 16);
+      btn.title = safeTheme === 'dark' ? 'Mudar para tema claro' : 'Mudar para tema escuro';
+      btn.setAttribute('aria-label', btn.title);
     }
-    Storage.savePrefs({ theme });
+    Storage.savePrefs({ theme: safeTheme });
   },
 
   populateHeaderControls() {
     const tuningSel = document.getElementById('global-tuning');
     if (tuningSel) {
       tuningSel.innerHTML = Theory.getTunings()
-        .map((t) => `<option value="${t.id}" ${t.id === Theory.currentTuningId ? 'selected' : ''}>${t.name} (${t.short})</option>`)
+        .map((t) => `<option value="${escapeHtml(t.id)}" ${t.id === Theory.currentTuningId ? 'selected' : ''}>${escapeHtml(t.name)} (${escapeHtml(t.short)})</option>`)
         .join('');
     }
     const toneSel = document.getElementById('global-tone');
     if (toneSel) {
       const groups = [...new Set(TONE_PRESETS.map((t) => t.group))];
       toneSel.innerHTML = groups.map((grp) => `
-        <optgroup label="${grp}">
+        <optgroup label="${escapeHtml(grp)}">
           ${TONE_PRESETS.filter((t) => t.group === grp).map((t) => `
-            <option value="${t.id}" ${t.id === AudioEngine.tone ? 'selected' : ''}>${t.name}</option>
+            <option value="${escapeHtml(t.id)}" ${t.id === AudioEngine.tone ? 'selected' : ''}>${escapeHtml(t.name)}</option>
           `).join('')}
         </optgroup>
       `).join('');
     }
   },
 
+  syncResponsiveA11y() {
+    const sb = document.getElementById('app-sidebar');
+    if (!sb) return;
+    const isMobile = window.innerWidth <= 960;
+    const hidden = isMobile && !this._mobileMenuOpen;
+    sb.inert = hidden;
+    sb.setAttribute('aria-hidden', String(hidden));
+  },
+
   toggleMobileMenu(force = null) {
     const sb = document.getElementById('app-sidebar');
     const bd = document.getElementById('sidebar-backdrop');
-    const open = force !== null ? force : !sb?.classList.contains('open');
+    const open = force !== null ? Boolean(force) : !this._mobileMenuOpen;
+    this._mobileMenuOpen = open;
     sb?.classList.toggle('open', open);
     bd?.classList.toggle('open', open);
+    document.getElementById('btn-mobile-menu')?.setAttribute('aria-expanded', String(open));
+    document.getElementById('mbn-more-btn')?.setAttribute('aria-expanded', String(open));
+    this.syncResponsiveA11y();
+  },
+
+  setStudioOpen(open) {
+    this.studioOpen = Boolean(open);
+    const dock = document.getElementById('studio-dock');
+    const toggleBtn = document.getElementById('btn-studio-toggle');
+    if (dock) {
+      dock.classList.toggle('open', this.studioOpen);
+      dock.inert = !this.studioOpen;
+      dock.setAttribute('aria-hidden', String(!this.studioOpen));
+    }
+    if (toggleBtn) {
+      toggleBtn.classList.toggle('btn-gold-active', this.studioOpen);
+      toggleBtn.setAttribute('aria-expanded', String(this.studioOpen));
+    }
+  },
+
+  stopActiveModulePlayback() {
+    const stage = document.getElementById('module-stage');
+    const mod = this.getModule(this.currentModuleId);
+    if (mod && typeof mod.stopPlayback === 'function') {
+      mod.stopPlayback(stage);
+    } else if (mod && typeof mod.stopJam === 'function') {
+      mod.stopJam(stage);
+    } else if (mod && mod.state && 'isPlaying' in mod.state) {
+      mod.state.isPlaying = false;
+      this.renderCurrentModule();
+    }
+  },
+
+  cleanupCurrentModule() {
+    const stage = document.getElementById('module-stage');
+    const prevMod = this.getModule(this.currentModuleId);
+    AudioEngine.stopSequence();
+    if (prevMod && typeof prevMod.unmount === 'function') {
+      prevMod.unmount(stage);
+    } else {
+      if (prevMod && typeof prevMod.stopPlayback === 'function') prevMod.stopPlayback(stage);
+      if (prevMod && typeof prevMod.stopJam === 'function') prevMod.stopJam(stage);
+      if (prevMod && prevMod.state && 'isPlaying' in prevMod.state) prevMod.state.isPlaying = false;
+    }
   },
 
   bindGlobalControls() {
@@ -195,7 +285,6 @@ const App = {
     document.getElementById('global-tone')?.addEventListener('change', (e) => {
       AudioEngine.setTone(e.target.value);
       Storage.savePrefs({ guitarTone: e.target.value });
-      // Audition a warm Em9-style harmonic strum so the user immediately hears the new timbre!
       AudioEngine.playChord([40, 47, 52, 55, 59, 66], { strumMs: 42, duration: 1.9 });
     });
 
@@ -208,26 +297,36 @@ const App = {
       const muted = AudioEngine.toggleMute();
       e.currentTarget.innerHTML = muted ? icon('volumeOff', 16) : icon('volumeOn', 16);
       e.currentTarget.classList.toggle('btn-gold-active', muted);
+      e.currentTarget.setAttribute('aria-pressed', String(muted));
+      e.currentTarget.setAttribute('aria-label', muted ? 'Ativar áudio' : 'Silenciar áudio');
     });
 
     document.getElementById('btn-share-link')?.addEventListener('click', async () => {
-      const mod = MODULES[this.currentModuleId];
-      const params = mod.getShareParams ? mod.getShareParams() : { m: this.currentModuleId };
+      const mod = this.getModule(this.currentModuleId);
+      const params = mod?.getShareParams ? mod.getShareParams() : { m: this.currentModuleId };
       params.t = Theory.currentTuningId;
       const res = await ExportTools.shareState(params);
       this.toast(res.ok ? 'Link copiado para a área de transferência!' : 'URL atualizada na barra de endereço!');
     });
 
     document.getElementById('btn-studio-toggle')?.addEventListener('click', () => {
-      this.studioOpen = !this.studioOpen;
-      document.getElementById('studio-dock')?.classList.toggle('open', this.studioOpen);
-      document.getElementById('btn-studio-toggle')?.classList.toggle('btn-gold-active', this.studioOpen);
+      this.setStudioOpen(!this.studioOpen);
     });
 
     document.getElementById('btn-close-studio')?.addEventListener('click', () => {
-      this.studioOpen = false;
-      document.getElementById('studio-dock')?.classList.remove('open');
-      document.getElementById('btn-studio-toggle')?.classList.remove('btn-gold-active');
+      this.setStudioOpen(false);
+    });
+
+    window.addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape') return;
+      if (document.querySelector('.modal-overlay, .stage-overlay')) return;
+      if (this._mobileMenuOpen) {
+        this.toggleMobileMenu(false);
+        return;
+      }
+      if (this.studioOpen) {
+        this.setStudioOpen(false);
+      }
     });
   },
 
@@ -246,18 +345,25 @@ const App = {
 
     if (metroRhythmSel) {
       metroRhythmSel.innerHTML = METRONOME_RHYTHMS
-        .map((r) => `<option value="${r.id}" ${r.id === RhythmEngine.metroRhythmId ? 'selected' : ''}>${r.name}</option>`)
+        .map((r) => `<option value="${escapeHtml(r.id)}" ${r.id === RhythmEngine.metroRhythmId ? 'selected' : ''}>${escapeHtml(r.name)}</option>`)
         .join('');
     }
 
     if (presetSel) {
       presetSel.innerHTML = Object.entries(DRUM_PRESETS)
-        .map(([k, v]) => `<option value="${k}">${v.name} (${v.bpm} BPM)</option>`)
+        .map(([k, v]) => `<option value="${escapeHtml(k)}">${escapeHtml(v.name)} (${v.bpm} BPM)</option>`)
         .join('');
     }
 
     const renderBeatLeds = () => {
       if (!ledsEl) return;
+      const useDrum4 = RhythmEngine.drumsOn && !RhythmEngine.metronomeOn;
+      if (useDrum4) {
+        ledsEl.innerHTML = Array.from({ length: 4 }, (_, idx) =>
+          `<span class="beat-led ${idx === 0 ? 'accent' : ''}" title="Tempo ${idx + 1}"></span>`
+        ).join('');
+        return;
+      }
       const r = RhythmEngine.getMetronomeRhythm();
       ledsEl.innerHTML = Array.from({ length: r.beats }, (_, idx) => {
         const isAccent = r.accents.includes(idx);
@@ -273,7 +379,7 @@ const App = {
           <span class="drum-label">${label}</span>
           <div class="drum-steps">
             ${RhythmEngine.pattern[key].map((val, idx) => `
-              <button class="drum-step ${val ? 'on' : ''} ${idx % 4 === 0 ? 'beat-start' : ''}" data-track="${key}" data-step="${idx}" aria-label="${label} passo ${idx + 1}"></button>
+              <button type="button" class="drum-step ${val ? 'on' : ''} ${idx % 4 === 0 ? 'beat-start' : ''}" data-track="${key}" data-step="${idx}" aria-label="${label} passo ${idx + 1}" aria-pressed="${Boolean(val)}"></button>
             `).join('')}
           </div>
         </div>
@@ -281,8 +387,12 @@ const App = {
 
       gridEl.querySelectorAll('.drum-step').forEach((btn) => {
         btn.addEventListener('click', () => {
-          RhythmEngine.toggleStep(btn.dataset.track, Number(btn.dataset.step));
-          renderGrid();
+          const track = btn.dataset.track;
+          const step = Number(btn.dataset.step);
+          RhythmEngine.toggleStep(track, step);
+          const isOn = Boolean(RhythmEngine.pattern[track]?.[step]);
+          btn.classList.toggle('on', isOn);
+          btn.setAttribute('aria-pressed', String(isOn));
         });
       });
     };
@@ -291,8 +401,14 @@ const App = {
       if (bpmRange) bpmRange.value = RhythmEngine.bpm;
       if (bpmVal) bpmVal.textContent = `${RhythmEngine.bpm} BPM`;
       if (metroRhythmSel) metroRhythmSel.value = RhythmEngine.metroRhythmId;
-      metroBtn?.classList.toggle('btn-gold-active', RhythmEngine.metronomeOn);
-      drumBtn?.classList.toggle('btn-accent-active', RhythmEngine.drumsOn);
+      if (metroBtn) {
+        metroBtn.classList.toggle('btn-gold-active', RhythmEngine.metronomeOn);
+        metroBtn.setAttribute('aria-pressed', String(RhythmEngine.metronomeOn));
+      }
+      if (drumBtn) {
+        drumBtn.classList.toggle('btn-accent-active', RhythmEngine.drumsOn);
+        drumBtn.setAttribute('aria-pressed', String(RhythmEngine.drumsOn));
+      }
       syncAllHumanizeButtons();
     };
 
@@ -300,20 +416,37 @@ const App = {
     renderGrid();
     syncUi();
 
-    metroBtn?.addEventListener('click', () => { RhythmEngine.toggleMetronome(); syncUi(); });
+    metroBtn?.addEventListener('click', () => {
+      RhythmEngine.toggleMetronome();
+      renderBeatLeds();
+      syncUi();
+    });
     metroRhythmSel?.addEventListener('change', (e) => {
       RhythmEngine.setMetronomeRhythm(e.target.value);
       Storage.savePrefs({ metroRhythm: e.target.value });
       renderBeatLeds();
       syncUi();
     });
-    drumBtn?.addEventListener('click', () => { RhythmEngine.toggleDrums(); syncUi(); });
-    stopBtn?.addEventListener('click', () => { RhythmEngine.stop(); AudioEngine.stopSequence(); ModJam.stopJam(); syncUi(); });
+    drumBtn?.addEventListener('click', () => {
+      RhythmEngine.toggleDrums();
+      renderBeatLeds();
+      syncUi();
+    });
+    stopBtn?.addEventListener('click', () => {
+      RhythmEngine.stop();
+      AudioEngine.stopSequence();
+      ModJam.stopJam();
+      this.stopActiveModulePlayback();
+      renderBeatLeds();
+      syncUi();
+    });
 
     bpmRange?.addEventListener('input', (e) => {
       RhythmEngine.setBpm(Number(e.target.value));
-      Storage.savePrefs({ bpm: RhythmEngine.bpm });
       syncUi();
+    });
+    bpmRange?.addEventListener('change', () => {
+      Storage.savePrefs({ bpm: RhythmEngine.bpm });
     });
 
     tapBtn?.addEventListener('click', () => {
@@ -339,6 +472,10 @@ const App = {
     });
 
     RhythmEngine.subscribe((type, payload) => {
+      if (type === 'bpm') {
+        if (bpmRange) bpmRange.value = payload;
+        if (bpmVal) bpmVal.textContent = `${payload} BPM`;
+      }
       if (type === 'metroBeat' && ledsEl) {
         ledsEl.querySelectorAll('.beat-led').forEach((led, idx) => led.classList.toggle('lit', idx === payload));
       }
@@ -385,34 +522,39 @@ const App = {
   },
 
   navigate(moduleId, externalOpts = null) {
-    if (!MODULES[moduleId]) return;
-    AudioEngine.stopSequence();
-    // Reset any playing flag / scheduled jam timers on previous module cleanly
-    const prevMod = MODULES[this.currentModuleId];
-    if (prevMod && typeof prevMod.stopJam === 'function') {
-      prevMod.stopJam();
-    }
-    if (prevMod && prevMod.state && 'isPlaying' in prevMod.state) {
-      prevMod.state.isPlaying = false;
-    }
+    const nextMod = this.getModule(moduleId);
+    if (!nextMod) return;
+    this.cleanupCurrentModule();
     this.currentModuleId = moduleId;
-    if (externalOpts && MODULES[moduleId].applyExternal) {
-      MODULES[moduleId].applyExternal(externalOpts);
+    if (externalOpts && typeof nextMod.applyExternal === 'function') {
+      nextMod.applyExternal(externalOpts);
+    }
+    try {
+      const nextHash = `#m=${encodeURIComponent(moduleId)}`;
+      if (window.location.hash !== nextHash) {
+        window.history.pushState(null, '', nextHash);
+      }
+    } catch {
+      // ignore history API errors under restricted origins
     }
     this.updateActiveNav();
     this.renderCurrentModule();
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    window.scrollTo({ top: 0, behavior: reduceMotion ? 'auto' : 'smooth' });
   },
 
   updateActiveNav() {
     document.querySelectorAll('[data-nav]').forEach((btn) => {
-      btn.classList.toggle('active', btn.dataset.nav === this.currentModuleId);
+      const isActive = btn.dataset.nav === this.currentModuleId;
+      btn.classList.toggle('active', isActive);
+      if (isActive) btn.setAttribute('aria-current', 'page');
+      else btn.removeAttribute('aria-current');
     });
   },
 
   renderCurrentModule() {
     const stage = document.getElementById('module-stage');
-    const mod = MODULES[this.currentModuleId];
+    const mod = this.getModule(this.currentModuleId);
     if (!stage || !mod) return;
     stage.classList.remove('fade-in');
     void stage.offsetWidth;

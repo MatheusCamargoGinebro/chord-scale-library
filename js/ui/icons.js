@@ -68,7 +68,9 @@ const ICON_PATHS = {
 };
 
 export function icon(name, size = 16, extraClass = '') {
-  const path = ICON_PATHS[name] || ICON_PATHS.musicNote;
-  const cls = extraClass ? `ui-icon ${extraClass}` : 'ui-icon';
-  return `<svg class="${cls}" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${path}</svg>`;
+  const path = Object.prototype.hasOwnProperty.call(ICON_PATHS, name) ? ICON_PATHS[name] : ICON_PATHS.musicNote;
+  const safeSize = Number.isFinite(Number(size)) ? Math.max(8, Math.min(64, Math.round(Number(size)))) : 16;
+  const safeExtra = String(extraClass || '').replace(/[^a-zA-Z0-9_\-\s]/g, '').trim();
+  const cls = safeExtra ? `ui-icon ${safeExtra}` : 'ui-icon';
+  return `<svg class="${cls}" width="${safeSize}" height="${safeSize}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${path}</svg>`;
 }

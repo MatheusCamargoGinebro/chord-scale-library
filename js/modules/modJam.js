@@ -18,6 +18,7 @@ import { ChordEngine } from '../core/chordEngine.js';
 import { ScaleEngine } from '../core/scaleEngine.js';
 import { HarmonyAI } from '../core/harmonyAI.js';
 import { Storage } from '../core/storage.js';
+import { escapeHtml, safePc, attachModalAccessibility } from '../core/sanitize.js';
 import { AudioEngine, CHORD_CADENCES, getPresetSteps } from '../audio/audioEngine.js';
 import { RhythmEngine, DRUM_PRESETS } from '../audio/rhythmEngine.js';
 import { renderFretboard } from '../ui/fretboard.js';
@@ -25,8 +26,12 @@ import { renderVerticalChordSVG } from '../ui/chordDiagram.js';
 import { icon } from '../ui/icons.js';
 import { syncAllHumanizeButtons } from '../ui/playbackBar.js';
 
+const VALID_GUIDE_MODES = new Set(['scale_targets', 'auto_scale', 'arpeggio', 'fixed_scale']);
+
 export const ModJam = {
   id: 'jam',
+  _lastContainer: null,
+  _stageA11yCleanup: null,
   state: {
     sourceType: 'progression', // 'progression' | 'song'
     keyPc: 9, // A
@@ -37,6 +42,7 @@ export const ModJam = {
     // Improvisation Guide Settings
     guideMode: 'scale_targets', // 'scale_targets' | 'auto_scale' | 'arpeggio' | 'fixed_scale'
     scaleId: 'pentatonic_minor',
+    manualScaleOverride: false,
     displayMode: 'notes', // 'notes' | 'intervals' | 'degrees'
     neckFocus: 'full', // 'full' | '0-12' | '5-12' | '12-24' | 'C' | 'A' | 'G' | 'E' | 'D'
 
@@ -63,19 +69,24 @@ export const ModJam = {
     loopCount: 0,
     stageMode: false,
     sessionToken: 0,
-    timers: [],
+    timers: new Set(),
   },
 
   applyExternal(opts = {}) {
-    this.stopJam();
-    if (opts.keyPc !== undefined) this.state.keyPc = Theory.mod12(opts.keyPc);
-    if (opts.progId) {
+    this.stopJam(this._lastContainer);
+    if (opts.keyPc !== undefined) this.state.keyPc = safePc(opts.keyPc, this.state.keyPc);
+    if (opts.progId && Theory.getProgressions().some((p) => p.id === opts.progId)) {
       this.state.sourceType = 'progression';
       this.state.progId = opts.progId;
+      this.state.genre = 'Todos';
+      this.state.manualScaleOverride = false;
     }
     if (opts.songId) {
       this.state.sourceType = 'song';
       this.state.songId = opts.songId;
+      this.state.manualScaleOverride = false;
+      const s = Storage.getSongs().find((x) => x.id === opts.songId);
+      if (s && s.bpm) this.state.bpm = s.bpm;
     }
   },
 
@@ -90,10 +101,31 @@ export const ModJam = {
   },
 
   applyShareParams(p) {
-    if (p.k !== undefined) this.state.keyPc = Theory.mod12(Number(p.k));
-    if (p.p) this.state.progId = p.p;
-    if (p.sc) this.state.scaleId = p.sc;
-    if (p.gm) this.state.guideMode = p.gm;
+    if (p.k !== undefined) this.state.keyPc = safePc(p.k, this.state.keyPc);
+    if (p.p && Theory.getProgressions().some((pr) => pr.id === p.p)) {
+      this.state.progId = p.p;
+      this.state.sourceType = 'progression';
+      this.state.genre = 'Todos';
+    }
+    if (p.sc && Theory.hasScale(p.sc)) {
+      this.state.scaleId = p.sc;
+      this.state.manualScaleOverride = true;
+    }
+    if (p.gm && VALID_GUIDE_MODES.has(p.gm)) this.state.guideMode = p.gm;
+  },
+
+  stopPlayback(container) {
+    this.stopJam(container || this._lastContainer);
+  },
+
+  unmount() {
+    this.stopJam(this._lastContainer);
+    if (this._stageA11yCleanup) {
+      this._stageA11yCleanup();
+      this._stageA11yCleanup = null;
+    }
+    this.state.stageMode = false;
+    this._lastContainer = null;
   },
 
   /**
@@ -103,37 +135,47 @@ export const ModJam = {
     if (this.state.sourceType === 'song') {
       const songs = Storage.getSongs();
       const song = songs.find((s) => s.id === this.state.songId) || songs[0];
-      if (song) {
-        this.state.songId = song.id;
-        const items = [];
-        song.sections.forEach((sec) => {
-          const reps = Math.max(1, Math.min(16, Number(sec.repeats) || 1));
-          for (let r = 0; r < reps; r++) {
-            sec.chords.forEach((ch) => {
-              if (!ch || ch.kind === 'tab') return;
-              const pool = ChordEngine.getVoicings(ch.rootPc, ch.type, tuning);
-              const voicing = pool[ch.shapeIdx || 0] || pool[0] || null;
-              items.push({
-                rootPc: Theory.mod12(ch.rootPc),
-                type: ch.type,
-                roman: sec.type,
-                symbol: Theory.getChordDisplayName(ch.rootPc, ch.type),
-                voicing,
-                sectionScaleId: sec.scaleId,
-                sectionScaleRoot: sec.scaleRootPc,
-              });
-            });
-          }
-        });
-        if (items.length) {
-          return {
-            title: song.title,
-            keyPc: song.keyPc,
-            suggestedBpm: song.bpm || 104,
-            items,
-          };
-        }
+      if (!song) {
+        return {
+          title: 'Minhas Músicas',
+          keyPc: this.state.keyPc,
+          suggestedBpm: this.state.bpm,
+          items: [],
+          isSongEmpty: true,
+          emptyReason: 'Você ainda não possui músicas salvas no Compositor.',
+        };
       }
+      this.state.songId = song.id;
+      const items = [];
+      (song.sections || []).forEach((sec) => {
+        const reps = Math.max(1, Math.min(16, Number(sec.repeats) || 1));
+        for (let r = 0; r < reps; r++) {
+          (sec.chords || []).forEach((ch) => {
+            if (!ch || ch.kind === 'tab') return;
+            const pool = ChordEngine.getVoicings(ch.rootPc, ch.type, tuning);
+            const voicing = pool[ch.shapeIdx || 0] || pool[0] || null;
+            items.push({
+              rootPc: Theory.mod12(ch.rootPc),
+              type: ch.type,
+              roman: sec.type,
+              symbol: Theory.getChordDisplayName(ch.rootPc, ch.type),
+              voicing,
+              sectionScaleId: sec.scaleId,
+              sectionScaleRoot: sec.scaleRootPc,
+            });
+          });
+        }
+      });
+      return {
+        title: song.title || 'Música sem título',
+        keyPc: safePc(song.keyPc, 0),
+        suggestedBpm: song.bpm || 104,
+        items,
+        isSongEmpty: items.length === 0,
+        emptyReason: items.length === 0
+          ? `A música "${song.title || 'Sem título'}" não contém acordes (apenas TABs ou sessões vazias). Adicione acordes no Compositor ou escolha "Progressões Prontas".`
+          : '',
+      };
     }
 
     const allProgs = Theory.getProgressions();
@@ -158,6 +200,8 @@ export const ModJam = {
       keyPc: this.state.keyPc,
       suggestedBpm: prog.bpm,
       items,
+      isSongEmpty: false,
+      emptyReason: '',
     };
   },
 
@@ -165,6 +209,7 @@ export const ModJam = {
    * Computes the exact fretboard positions & guide-tone coaching tip for the currently playing chord!
    */
   computeJamFretboardData(timeline, chordIdx, tuning) {
+    if (!timeline || !timeline.items.length) return null;
     const safeIdx = chordIdx >= 0 && chordIdx < timeline.items.length ? chordIdx : 0;
     const curChord = timeline.items[safeIdx];
     const nextChord = timeline.items[(safeIdx + 1) % timeline.items.length];
@@ -182,7 +227,12 @@ export const ModJam = {
         activeScaleRoot = ai[0].rootPc;
         activeScaleId = ai[0].scaleId;
       }
-    } else if (this.state.sourceType === 'song' && curChord.sectionScaleId && this.state.guideMode === 'scale_targets') {
+    } else if (
+      this.state.sourceType === 'song' &&
+      curChord.sectionScaleId &&
+      this.state.guideMode === 'scale_targets' &&
+      !this.state.manualScaleOverride
+    ) {
       activeScaleRoot = curChord.sectionScaleRoot ?? timeline.keyPc;
       activeScaleId = curChord.sectionScaleId;
     }
@@ -247,7 +297,9 @@ export const ModJam = {
     if (['0-12', '5-12', '12-24'].includes(this.state.neckFocus)) {
       [startFret, endFret] = this.state.neckFocus.split('-').map(Number);
     } else if (['C', 'A', 'G', 'E', 'D'].includes(this.state.neckFocus)) {
-      const boxes = ScaleEngine.getCagedBoxes(activeScaleRoot, sc.intervals, tuning);
+      const boxRoot = this.state.guideMode === 'arpeggio' ? curChord.rootPc : activeScaleRoot;
+      const boxIvs = this.state.guideMode === 'arpeggio' ? ct.intervals : sc.intervals;
+      const boxes = ScaleEngine.getCagedBoxes(boxRoot, boxIvs, tuning);
       const box = boxes.find((b) => b.letter === this.state.neckFocus);
       if (box) {
         cagedBoxes = [box];
@@ -295,10 +347,11 @@ export const ModJam = {
     if (AudioEngine.muted) return;
     const ctx = AudioEngine.ensureContext();
     const now = ctx.currentTime + 0.018;
-    // Keep bass in warm electric bass register E1..E2 (MIDI 28..40)
+    // Keep bass in warm electric bass register E1..E2 (MIDI 28..45)
     let midi = 36 + Theory.mod12(rootPc + interval);
     if (midi > 45) midi -= 12;
-    const freq = Theory.midiToFreq(midi);
+    const freq = Math.max(28, Math.min(4200, Theory.midiToFreq(midi)));
+    const safeDur = Math.max(0.08, durationSec);
 
     const osc = ctx.createOscillator();
     const osc2 = ctx.createOscillator();
@@ -313,12 +366,12 @@ export const ModJam = {
     const lp = ctx.createBiquadFilter();
     lp.type = 'lowpass';
     lp.frequency.setValueAtTime(520, now);
-    lp.frequency.exponentialRampToValueAtTime(190, now + Math.min(durationSec, 0.5));
+    lp.frequency.exponentialRampToValueAtTime(190, now + Math.min(safeDur, 0.5));
 
     const env = ctx.createGain();
     env.gain.setValueAtTime(0.0001, now);
     env.gain.linearRampToValueAtTime(0.32, now + 0.015);
-    env.gain.exponentialRampToValueAtTime(0.001, now + durationSec);
+    env.gain.exponentialRampToValueAtTime(0.001, now + safeDur);
 
     osc.connect(lp);
     osc2.connect(g2);
@@ -326,30 +379,43 @@ export const ModJam = {
     lp.connect(env);
     env.connect(AudioEngine.masterGain);
 
+    const voice = { oscs: [osc, osc2], env, extraNodes: [g2, lp] };
+    AudioEngine.registerVoice(voice);
+
     osc.onended = () => {
+      AudioEngine.activeVoices?.delete(voice);
       try { g2.disconnect(); lp.disconnect(); env.disconnect(); } catch {}
     };
 
     osc.start(now);
     osc2.start(now);
-    osc.stop(now + durationSec + 0.04);
-    osc2.stop(now + durationSec + 0.04);
+    osc.stop(now + safeDur + 0.04);
+    osc2.stop(now + safeDur + 0.04);
   },
 
   scheduleDrumHitFor16th(step16) {
     if (!this.state.drumsOn || AudioEngine.muted) return;
     const ctx = AudioEngine.ensureContext();
     const preset = DRUM_PRESETS[this.state.drumPreset] || DRUM_PRESETS.rock;
-    const t = ctx.currentTime + 0.008;
+    const t = ctx.currentTime + 0.018;
     if (preset.kick[step16]) RhythmEngine.playKick(t);
     if (preset.snare[step16]) RhythmEngine.playSnare(t);
     if (preset.hihat[step16]) RhythmEngine.playHiHat(t);
     if (preset.ride[step16]) RhythmEngine.playRide(t);
   },
 
+  scheduleTimer(fn, delayMs) {
+    const id = setTimeout(() => {
+      this.state.timers.delete(id);
+      fn();
+    }, delayMs);
+    this.state.timers.add(id);
+    return id;
+  },
+
   clearTimers() {
     this.state.timers.forEach((id) => clearTimeout(id));
-    this.state.timers = [];
+    this.state.timers.clear();
   },
 
   stopJam(container = null) {
@@ -362,10 +428,11 @@ export const ModJam = {
     this.state.activeBeat = -1;
     this.state.activeStep = -1;
     this.state.loopCount = 0;
-    if (container) {
-      this.updateLivePlayButtons(container);
-      container.querySelectorAll('.beat-dot').forEach((d) => d.classList.remove('on'));
-      const bar = container.querySelector('#jam-bar-progress');
+    const target = container || this._lastContainer;
+    if (target) {
+      this.updateLivePlayButtons(target);
+      target.querySelectorAll('.beat-dot').forEach((d) => d.classList.remove('on'));
+      const bar = target.querySelector('#jam-bar-progress');
       if (bar) bar.style.width = '0%';
     }
   },
@@ -384,6 +451,7 @@ export const ModJam = {
   updateLiveStageDOM(container, timeline, chordIdx) {
     const tuning = Theory.getTuning();
     const data = this.computeJamFretboardData(timeline, chordIdx, tuning);
+    if (!data) return;
 
     // Highlight active chord in timeline bar
     container.querySelectorAll('[data-jam-ch-idx]').forEach((el) => {
@@ -407,7 +475,7 @@ export const ModJam = {
     const nowNotesEl = container.querySelector('#jam-now-notes');
     if (nowNotesEl) {
       nowNotesEl.innerHTML = data.curNotes
-        .map((n) => `<span class="note-pill" style="background:${n.color}22;color:${n.color};border-color:${n.color}55">${n.note} <small>${n.short}</small></span>`)
+        .map((n) => `<span class="note-pill" style="--pill-c:${n.color}">${escapeHtml(n.note)} <small>${escapeHtml(n.short)}</small></span>`)
         .join('');
     }
 
@@ -433,11 +501,14 @@ export const ModJam = {
 
   startJam(container, app) {
     this.stopJam(container);
+    // Prevent overlapping Studio Dock metronome/drums with Jam backing track
+    RhythmEngine.stop();
+
     const token = this.state.sessionToken;
     const tuning = Theory.getTuning();
     const timeline = this.getTimeline(tuning);
     if (!timeline.items.length) {
-      app.toast('Nenhum acorde disponível para a Jam.');
+      app.toast(timeline.emptyReason || 'Nenhum acorde disponível para a Jam.');
       return;
     }
 
@@ -459,17 +530,17 @@ export const ModJam = {
           : Theory.getChordType(item.type).intervals.map((iv) => 48 + item.rootPc + iv);
 
         // Chord change visual trigger
-        this.state.timers.push(setTimeout(() => {
+        this.scheduleTimer(() => {
           if (token !== this.state.sessionToken) return;
           this.state.activeChordIdx = cIdx;
           this.updateLiveStageDOM(container, timeline, cIdx);
-        }, chordOffset));
+        }, chordOffset);
 
         // 16 sixteenth-note ticks per bar driving Drums + Bass + Chords + Beat Pulse in tight sync!
         for (let s16 = 0; s16 < 16; s16++) {
           const humanOff = AudioEngine.getHumanizeDelayMs(sixteenthMs);
           const tickDelay = Math.max(0, chordOffset + s16 * sixteenthMs + humanOff);
-          this.state.timers.push(setTimeout(() => {
+          this.scheduleTimer(() => {
             if (token !== this.state.sessionToken) return;
 
             // 1. Drums
@@ -497,13 +568,13 @@ export const ModJam = {
             }
             const progBar = container.querySelector('#jam-bar-progress');
             if (progBar) progBar.style.width = `${Math.round(((s16 + 1) / 16) * 100)}%`;
-          }, tickDelay));
+          }, tickDelay);
         }
       });
 
       // Schedule next loop (+ optional Speed Trainer BPM bump!)
       const passTotalMs = passStartDelayMs + timeline.items.length * barMs;
-      this.state.timers.push(setTimeout(() => {
+      this.scheduleTimer(() => {
         if (token !== this.state.sessionToken) return;
         this.state.loopCount++;
         if (
@@ -516,10 +587,11 @@ export const ModJam = {
           const bpmNum = container.querySelector('#jam-bpm-num');
           if (bpmRange) bpmRange.value = this.state.bpm;
           if (bpmNum) bpmNum.value = this.state.bpm;
+          container.querySelectorAll('.jam-bpm-live').forEach((el) => { el.textContent = `${this.state.bpm} BPM`; });
           app.toast(`Speed Trainer: acelerado para ${this.state.bpm} BPM!`);
         }
         schedulePass(0);
-      }, passTotalMs));
+      }, passTotalMs);
     };
 
     // Optional 4-beat Count-In before starting the backing track!
@@ -527,19 +599,21 @@ export const ModJam = {
       const beatMs = 60000 / this.state.bpm;
       this.state.isCountingIn = true;
       for (let b = 0; b < 4; b++) {
-        this.state.timers.push(setTimeout(() => {
+        this.scheduleTimer(() => {
           if (token !== this.state.sessionToken) return;
           this.state.countInBeat = b + 1;
           const ctx = AudioEngine.ensureContext();
           RhythmEngine.playClick(ctx.currentTime + 0.005, b === 0 ? 'strong' : 'beat');
           container.querySelectorAll('.beat-dot').forEach((d, bi) => d.classList.toggle('on', bi === b));
-          const lbl = container.querySelector('.jam-coach-text');
-          if (lbl) lbl.textContent = `Prepare-se... Contagem: ${b + 1} / 4`;
-        }, b * beatMs));
+          container.querySelectorAll('.jam-coach-text').forEach((lbl) => {
+            lbl.textContent = `Prepare-se... Contagem: ${b + 1} / 4`;
+          });
+        }, b * beatMs);
       }
-      this.state.timers.push(setTimeout(() => {
+      this.scheduleTimer(() => {
+        if (token !== this.state.sessionToken) return;
         this.state.isCountingIn = false;
-      }, 4 * beatMs));
+      }, 4 * beatMs);
       schedulePass(4 * beatMs);
     } else {
       schedulePass(0);
@@ -553,7 +627,40 @@ export const ModJam = {
     if (wasPlaying) this.startJam(container, app);
   },
 
+  renderLegendHTML() {
+    if (this.state.guideMode === 'arpeggio') {
+      return `
+        <span class="legend-dot"><i style="background:#f59e0b"></i> Tônica do Acorde</span>
+        <span class="legend-dot"><i style="background:#22c55e"></i> 3ª Maior</span>
+        <span class="legend-dot"><i style="background:#38bdf8"></i> 3ª Menor</span>
+        <span class="legend-dot"><i style="background:#3b82f6"></i> 5ª Justa</span>
+        <span class="legend-dot"><i style="background:#eab308"></i> Sétima / Tensões</span>
+      `;
+    }
+    if (this.state.guideMode === 'fixed_scale') {
+      return `
+        <span class="legend-dot"><i style="background:#f59e0b"></i> Tônica da Escala</span>
+        <span class="legend-dot"><i style="background:#22c55e"></i> 3ª Maior</span>
+        <span class="legend-dot"><i style="background:#38bdf8"></i> 3ª Menor</span>
+        <span class="legend-dot"><i style="background:#3b82f6"></i> 5ª Justa</span>
+        <span class="legend-dot"><i style="background:#eab308"></i> Sétima</span>
+      `;
+    }
+    return `
+      <span class="legend-dot"><i style="background:#f59e0b"></i> Tônica do Acorde Atual</span>
+      <span class="legend-dot"><i style="background:#10b981"></i> Notas-Alvo do Acorde (3ª, 5ª, 7ª)</span>
+      <span class="legend-dot"><i style="background:#38bdf8"></i> Nota de Cor do Acorde</span>
+      <span class="legend-dot"><i style="background:#475569"></i> Notas de Passagem da Escala</span>
+    `;
+  },
+
   render(container, app) {
+    this._lastContainer = container;
+    if (this._stageA11yCleanup) {
+      this._stageA11yCleanup();
+      this._stageA11yCleanup = null;
+    }
+
     const tuning = Theory.getTuning();
     const timeline = this.getTimeline(tuning);
     if (this.state.activeChordIdx >= timeline.items.length) this.state.activeChordIdx = 0;
@@ -563,6 +670,7 @@ export const ModJam = {
     const allProgs = Theory.getProgressions();
     const visibleProgs = this.state.genre === 'Todos' ? allProgs : allProgs.filter((p) => p.genre === this.state.genre);
     const songs = Storage.getSongs();
+    const speedAtMax = this.state.bpm >= this.state.speedMaxBpm;
 
     container.innerHTML = `
       <div class="module-header">
@@ -571,48 +679,48 @@ export const ModJam = {
           <p class="module-subtitle">Banda completa (Acordes + Baixo + Bateria) tocando em loop enquanto o braço destaca as notas-alvo de cada acorde ao vivo.</p>
         </div>
         <div class="action-bar stable-actions">
-          <button id="jam-play-btn" class="btn btn-primary btn-play-toggle">${icon(this.state.isPlaying ? 'stop' : 'play', 14)}<span>${this.state.isPlaying ? 'Parar Jam' : 'Iniciar Jam'}</span></button>
-          <button id="jam-stage-btn" class="btn btn-ghost btn-sm">${icon('maximize', 14)} Tela Cheia</button>
+          <button type="button" id="jam-play-btn" class="btn btn-primary btn-play-toggle" ${!data ? 'disabled' : ''}>${icon(this.state.isPlaying ? 'stop' : 'play', 14)}<span>${this.state.isPlaying ? 'Parar Jam' : 'Iniciar Jam'}</span></button>
+          <button type="button" id="jam-stage-btn" class="btn btn-ghost btn-sm" ${!data ? 'disabled' : ''}>${icon('maximize', 14)} Tela Cheia</button>
         </div>
       </div>
 
       <!-- Backing Track & Band Mixer Card -->
       <section class="card jam-controls-card">
         <div class="controls-split" style="margin-bottom:12px;">
-          <div class="segmented-tabs compact">
-            <button class="seg-tab ${this.state.sourceType === 'progression' ? 'active' : ''}" data-jam-src="progression">Progressões Prontas</button>
-            <button class="seg-tab ${this.state.sourceType === 'song' ? 'active' : ''}" data-jam-src="song">Minhas Músicas (${songs.length})</button>
+          <div class="segmented-tabs compact" role="tablist" aria-label="Origem da base">
+            <button type="button" class="seg-tab ${this.state.sourceType === 'progression' ? 'active' : ''}" role="tab" aria-selected="${this.state.sourceType === 'progression'}" data-jam-src="progression">Progressões Prontas</button>
+            <button type="button" class="seg-tab ${this.state.sourceType === 'song' ? 'active' : ''}" role="tab" aria-selected="${this.state.sourceType === 'song'}" data-jam-src="song">Minhas Músicas (${songs.length})</button>
           </div>
 
           <!-- Band Mixer Toggles -->
           <div class="action-bar">
-            <button id="jam-tog-chords" class="btn ${this.state.chordsOn ? 'btn-gold-active' : 'btn-ghost'} btn-xs">${icon('guitar', 13)} Base</button>
-            <button id="jam-tog-bass" class="btn ${this.state.bassOn ? 'btn-gold-active' : 'btn-ghost'} btn-xs">${icon('musicNote', 13)} Baixo</button>
-            <button id="jam-tog-drums" class="btn ${this.state.drumsOn ? 'btn-gold-active' : 'btn-ghost'} btn-xs">${icon('drum', 13)} Bateria</button>
-            <button id="jam-tog-countin" class="btn ${this.state.countIn ? 'btn-secondary' : 'btn-ghost'} btn-xs">${icon('metronome', 13)} Contagem 1-4</button>
-            <button id="jam-tog-speed" class="btn ${this.state.speedTrainer ? 'btn-accent-active' : 'btn-ghost'} btn-xs">${icon('arpeggios', 13)} Speed Trainer</button>
-            <button id="jam-tog-humanize" class="btn ${AudioEngine.humanize ? 'btn-gold-active' : 'btn-ghost'} btn-xs" title="Micro-variações orgânicas de tempo para soar humano">${icon('activity', 13)} Humanizar</button>
+            <button type="button" id="jam-tog-chords" class="btn ${this.state.chordsOn ? 'btn-gold-active' : 'btn-ghost'} btn-xs" aria-pressed="${this.state.chordsOn}">${icon('guitar', 13)} Base</button>
+            <button type="button" id="jam-tog-bass" class="btn ${this.state.bassOn ? 'btn-gold-active' : 'btn-ghost'} btn-xs" aria-pressed="${this.state.bassOn}">${icon('musicNote', 13)} Baixo</button>
+            <button type="button" id="jam-tog-drums" class="btn ${this.state.drumsOn ? 'btn-gold-active' : 'btn-ghost'} btn-xs" aria-pressed="${this.state.drumsOn}">${icon('drum', 13)} Bateria</button>
+            <button type="button" id="jam-tog-countin" class="btn ${this.state.countIn ? 'btn-secondary' : 'btn-ghost'} btn-xs" aria-pressed="${this.state.countIn}">${icon('metronome', 13)} Contagem 1-4</button>
+            <button type="button" id="jam-tog-speed" class="btn ${this.state.speedTrainer ? 'btn-accent-active' : 'btn-ghost'} btn-xs" aria-pressed="${this.state.speedTrainer}">${icon('arpeggios', 13)} Speed Trainer</button>
+            <button type="button" id="jam-tog-humanize" class="btn ${AudioEngine.humanize ? 'btn-gold-active' : 'btn-ghost'} btn-xs" aria-pressed="${AudioEngine.humanize}" title="Micro-variações orgânicas de tempo para soar humano">${icon('activity', 13)} Humanizar</button>
           </div>
         </div>
 
         ${this.state.sourceType === 'progression' ? `
           <div class="jam-picker-grid">
             <div class="inline-control">
-              <label class="field-label">Tom</label>
+              <label class="field-label" for="jam-key-sel">Tom</label>
               <select id="jam-key-sel" class="select-control select-sm">
                 ${Theory.getAllRoots().map((r) => `<option value="${r.pc}" ${r.pc === this.state.keyPc ? 'selected' : ''}>${r.label}</option>`).join('')}
               </select>
             </div>
             <div class="inline-control">
-              <label class="field-label">Estilo</label>
+              <label class="field-label" for="jam-genre-sel">Estilo</label>
               <select id="jam-genre-sel" class="select-control select-sm">
-                ${genres.map((g) => `<option value="${g}" ${g === this.state.genre ? 'selected' : ''}>${g}</option>`).join('')}
+                ${genres.map((g) => `<option value="${escapeHtml(g)}" ${g === this.state.genre ? 'selected' : ''}>${escapeHtml(g)}</option>`).join('')}
               </select>
             </div>
             <div class="inline-control" style="flex:1;min-width:220px;">
-              <label class="field-label">Progressão da Jam</label>
+              <label class="field-label" for="jam-prog-sel">Progressão da Jam</label>
               <select id="jam-prog-sel" class="select-control select-sm">
-                ${visibleProgs.map((p) => `<option value="${p.id}" ${p.id === this.state.progId ? 'selected' : ''}>[${p.genre}] ${p.name}</option>`).join('')}
+                ${visibleProgs.map((p) => `<option value="${escapeHtml(p.id)}" ${p.id === this.state.progId ? 'selected' : ''}>[${escapeHtml(p.genre)}] ${escapeHtml(p.name)}</option>`).join('')}
               </select>
             </div>
           </div>
@@ -620,9 +728,9 @@ export const ModJam = {
           <div class="jam-picker-grid">
             ${songs.length ? `
               <div class="inline-control" style="flex:1;min-width:260px;">
-                <label class="field-label">Música do Compositor</label>
+                <label class="field-label" for="jam-song-sel">Música do Compositor</label>
                 <select id="jam-song-sel" class="select-control select-sm">
-                  ${songs.map((s) => `<option value="${s.id}" ${s.id === this.state.songId ? 'selected' : ''}>${s.title} (${s.bpm} BPM)</option>`).join('')}
+                  ${songs.map((s) => `<option value="${escapeHtml(s.id)}" ${s.id === this.state.songId ? 'selected' : ''}>${escapeHtml(s.title)} (${s.bpm} BPM)</option>`).join('')}
                 </select>
               </div>
             ` : `
@@ -639,7 +747,7 @@ export const ModJam = {
           <div class="pb-field">
             <label class="pb-label" for="jam-bpm-num">${icon('metronome', 13)} BPM</label>
             <div class="pb-bpm-group">
-              <input type="range" id="jam-bpm-range" class="pb-range" min="40" max="200" value="${this.state.bpm}">
+              <input type="range" id="jam-bpm-range" class="pb-range" min="40" max="200" value="${this.state.bpm}" aria-label="Andamento BPM">
               <input type="number" id="jam-bpm-num" class="pb-num mono-text" min="40" max="200" value="${this.state.bpm}">
             </div>
           </div>
@@ -647,193 +755,207 @@ export const ModJam = {
           <div class="pb-field">
             <label class="pb-label" for="jam-cad-sel">Levada</label>
             <select id="jam-cad-sel" class="select-control select-xs">
-              ${CHORD_CADENCES.map((c) => `<option value="${c.id}" ${c.id === this.state.cadenceId ? 'selected' : ''}>${c.label}</option>`).join('')}
+              ${CHORD_CADENCES.map((c) => `<option value="${escapeHtml(c.id)}" ${c.id === this.state.cadenceId ? 'selected' : ''}>${escapeHtml(c.label)}</option>`).join('')}
             </select>
           </div>
 
           <div class="pb-field">
             <label class="pb-label" for="jam-drum-sel">Bateria</label>
             <select id="jam-drum-sel" class="select-control select-xs">
-              ${Object.entries(DRUM_PRESETS).map(([k, v]) => `<option value="${k}" ${k === this.state.drumPreset ? 'selected' : ''}>${v.name}</option>`).join('')}
+              ${Object.entries(DRUM_PRESETS).map(([k, v]) => `<option value="${escapeHtml(k)}" ${k === this.state.drumPreset ? 'selected' : ''}>${escapeHtml(v.name)}</option>`).join('')}
             </select>
           </div>
 
           ${this.state.speedTrainer ? `
             <div class="pb-field">
-              <span class="badge badge-accent">+${this.state.speedStepBpm} BPM a cada ${this.state.speedEveryLoops} voltas (até ${this.state.speedMaxBpm})</span>
+              <span class="badge ${speedAtMax ? 'badge-muted' : 'badge-accent'}">
+                ${speedAtMax
+                  ? `Speed Trainer no limite máximo (${this.state.speedMaxBpm} BPM)`
+                  : `+${this.state.speedStepBpm} BPM a cada ${this.state.speedEveryLoops} voltas (até ${this.state.speedMaxBpm})`}
+              </span>
             </div>
           ` : ''}
         </div>
       </section>
 
-      <!-- Live Now / Next Chord Teleprompter + Progression Strip -->
-      <section class="card jam-teleprompter-card">
-        <div class="jam-now-next-grid">
-          <div class="subcard jam-now-box">
-            <div class="jam-now-top">
-              <div>
-                <span class="field-label" style="margin-bottom:2px;">Acorde Atual</span>
-                <div class="jam-big-chord-row">
-                  <span class="roman-badge jam-now-roman">${data.curChord.roman}</span>
-                  <strong class="jam-now-symbol">${data.curChord.symbol}</strong>
+      ${data ? `
+        <!-- Live Now / Next Chord Teleprompter + Progression Strip -->
+        <section class="card jam-teleprompter-card">
+          <div class="jam-now-next-grid">
+            <div class="subcard jam-now-box">
+              <div class="jam-now-top">
+                <div>
+                  <span class="field-label" style="margin-bottom:2px;">Acorde Atual</span>
+                  <div class="jam-big-chord-row">
+                    <span class="roman-badge jam-now-roman">${escapeHtml(data.curChord.roman)}</span>
+                    <strong class="jam-now-symbol">${escapeHtml(data.curChord.symbol)}</strong>
+                  </div>
+                  <div class="pill-wrap" id="jam-now-notes" style="margin-top:8px;">
+                    ${data.curNotes.map((n) => `<span class="note-pill" style="--pill-c:${n.color}">${escapeHtml(n.note)} <small>${escapeHtml(n.short)}</small></span>`).join('')}
+                  </div>
                 </div>
-                <div class="pill-wrap" id="jam-now-notes" style="margin-top:8px;">
-                  ${data.curNotes.map((n) => `<span class="note-pill" style="background:${n.color}22;color:${n.color};border-color:${n.color}55">${n.note} <small>${n.short}</small></span>`).join('')}
+                <div id="jam-now-diagram" class="jam-mini-diag">
+                  ${data.curChord.voicing ? renderVerticalChordSVG(data.curChord.voicing, { compact: true }) : ''}
                 </div>
               </div>
-              <div id="jam-now-diagram" class="jam-mini-diag">
-                ${data.curChord.voicing ? renderVerticalChordSVG(data.curChord.voicing, { compact: true }) : ''}
+
+              <div class="jam-beat-row">
+                <div class="stage-beat-dots">
+                  <span class="beat-dot ${this.state.activeBeat === 0 ? 'on' : ''}">1</span>
+                  <span class="beat-dot ${this.state.activeBeat === 1 ? 'on' : ''}">2</span>
+                  <span class="beat-dot ${this.state.activeBeat === 2 ? 'on' : ''}">3</span>
+                  <span class="beat-dot ${this.state.activeBeat === 3 ? 'on' : ''}">4</span>
+                </div>
+                <div class="jam-progress-track">
+                  <div id="jam-bar-progress" class="jam-progress-fill" style="width:0%"></div>
+                </div>
               </div>
             </div>
 
-            <div class="jam-beat-row">
-              <div class="stage-beat-dots">
-                <span class="beat-dot ${this.state.activeBeat === 0 ? 'on' : ''}">1</span>
-                <span class="beat-dot ${this.state.activeBeat === 1 ? 'on' : ''}">2</span>
-                <span class="beat-dot ${this.state.activeBeat === 2 ? 'on' : ''}">3</span>
-                <span class="beat-dot ${this.state.activeBeat === 3 ? 'on' : ''}">4</span>
-              </div>
-              <div class="jam-progress-track">
-                <div id="jam-bar-progress" class="jam-progress-fill" style="width:0%"></div>
-              </div>
-            </div>
-          </div>
-
-          <div class="subcard jam-next-box">
-            <span class="field-label">Próximo Acorde</span>
-            <div class="jam-next-chord-row">
-              <span class="roman-badge jam-next-roman">${data.nextChord.roman}</span>
-              <strong class="jam-next-symbol">${data.nextChord.symbol}</strong>
-            </div>
-
-            <div class="jam-coach-box">
-              <span class="field-label icon-label" style="margin-bottom:4px;">${icon('sparkles', 12, 'text-gold')} Dica de Fraseado ao Vivo</span>
-              <p class="small jam-coach-text" style="margin:0;color:var(--text-primary);">${data.coachTip}</p>
-            </div>
-          </div>
-        </div>
-
-        <!-- Clickable Progression Strip -->
-        <div class="jam-timeline-strip">
-          ${timeline.items.map((it, idx) => `
-            <button type="button" class="jam-ch-pill ${idx === this.state.activeChordIdx ? 'active' : ''}" data-jam-ch-idx="${idx}">
-              <span class="small muted-text">${it.roman}</span>
-              <strong>${it.symbol}</strong>
-            </button>
-          `).join('')}
-        </div>
-      </section>
-
-      <!-- Live Synchronized 24-Fret Improvisation Board -->
-      <section class="card">
-        <div class="controls-split" style="margin-bottom:10px;">
-          <div>
-            <h3 class="section-title icon-label" style="margin-bottom:6px;">
-              ${icon('radio', 16, 'text-gold')} Guia no Braço: <span class="text-gold jam-active-scale-lbl">${data.activeScaleLabel}</span>
-            </h3>
-            <div class="segmented-tabs compact">
-              <button class="seg-tab ${this.state.guideMode === 'scale_targets' ? 'active' : ''}" data-jam-gm="scale_targets">Escala + Notas-Alvo</button>
-              <button class="seg-tab ${this.state.guideMode === 'auto_scale' ? 'active' : ''}" data-jam-gm="auto_scale">IA por Acorde</button>
-              <button class="seg-tab ${this.state.guideMode === 'arpeggio' ? 'active' : ''}" data-jam-gm="arpeggio">Só Arpejo</button>
-              <button class="seg-tab ${this.state.guideMode === 'fixed_scale' ? 'active' : ''}" data-jam-gm="fixed_scale">Escala Fixa</button>
-            </div>
-          </div>
-
-          <div class="action-bar">
-            ${this.state.guideMode === 'scale_targets' || this.state.guideMode === 'fixed_scale' ? `
-              <select id="jam-scale-sel" class="select-control select-xs" aria-label="Escala da jam">
-                ${Theory.getScales().filter((s) => s.id !== 'chromatic').map((s) => `<option value="${s.id}" ${s.id === this.state.scaleId ? 'selected' : ''}>${s.name}</option>`).join('')}
-              </select>
-            ` : ''}
-            <select id="jam-focus-sel" class="select-control select-xs" aria-label="Região ou CAGED">
-              <option value="full" ${this.state.neckFocus === 'full' ? 'selected' : ''}>Braço Inteiro (0–24)</option>
-              <option value="0-12" ${this.state.neckFocus === '0-12' ? 'selected' : ''}>Casas 0–12</option>
-              <option value="5-12" ${this.state.neckFocus === '5-12' ? 'selected' : ''}>Casas 5–12</option>
-              <option value="12-24" ${this.state.neckFocus === '12-24' ? 'selected' : ''}>Casas 12–24</option>
-              ${['C', 'A', 'G', 'E', 'D'].map((l) => `<option value="${l}" ${this.state.neckFocus === l ? 'selected' : ''}>Box CAGED ${l}</option>`).join('')}
-            </select>
-            <select id="jam-disp-sel" class="select-control select-xs" aria-label="Rótulo das notas">
-              <option value="notes" ${this.state.displayMode === 'notes' ? 'selected' : ''}>Notas</option>
-              <option value="intervals" ${this.state.displayMode === 'intervals' ? 'selected' : ''}>Intervalos</option>
-              <option value="degrees" ${this.state.displayMode === 'degrees' ? 'selected' : ''}>Graus</option>
-            </select>
-          </div>
-        </div>
-
-        <div class="fretboard-scroll" id="jam-fretboard-mount"></div>
-
-        <div class="fretboard-legend">
-          <div class="legend-items">
-            <span class="legend-dot"><i style="background:#f59e0b"></i> Tônica do Acorde Atual</span>
-            <span class="legend-dot"><i style="background:#10b981"></i> Notas-Alvo do Acorde (3ª, 5ª, 7ª)</span>
-            <span class="legend-dot"><i style="background:#38bdf8"></i> Nota de Cor do Acorde</span>
-            <span class="legend-dot"><i style="background:#475569"></i> Notas de Passagem da Escala</span>
-          </div>
-        </div>
-      </section>
-
-      <!-- Fullscreen Stage Jam Mode -->
-      ${this.state.stageMode ? `
-        <div class="stage-overlay" role="dialog" aria-modal="true" aria-label="Jam Mode — Tela Cheia">
-          <div class="stage-header">
-            <div>
-              <h2 class="stage-title">${timeline.title}</h2>
-              <div class="stage-beat-dots">
-                <span class="beat-dot ${this.state.activeBeat === 0 ? 'on' : ''}">1</span>
-                <span class="beat-dot ${this.state.activeBeat === 1 ? 'on' : ''}">2</span>
-                <span class="beat-dot ${this.state.activeBeat === 2 ? 'on' : ''}">3</span>
-                <span class="beat-dot ${this.state.activeBeat === 3 ? 'on' : ''}">4</span>
-                <span class="mono-text muted-text jam-bpm-live" style="margin-left:10px;">${this.state.bpm} BPM</span>
-                <span class="badge badge-gold jam-active-scale-lbl" style="margin-left:8px;">${data.activeScaleLabel}</span>
-              </div>
-            </div>
-            <div class="action-bar stable-actions">
-              <button id="stage-jam-play" class="btn btn-primary btn-play-toggle">${icon(this.state.isPlaying ? 'stop' : 'play', 14)}<span>${this.state.isPlaying ? 'Parar Jam' : 'Iniciar Jam'}</span></button>
-              <button id="stage-jam-close" class="btn btn-ghost">${icon('minimize', 15)} Sair da Tela Cheia</button>
-            </div>
-          </div>
-
-          <div class="jam-stage-banner">
-            <div class="jam-stage-now">
-              <span class="field-label">TOCANDO AGORA</span>
-              <div class="jam-big-chord-row">
-                <span class="roman-badge jam-now-roman">${data.curChord.roman}</span>
-                <strong class="jam-now-symbol" style="font-size:44px;">${data.curChord.symbol}</strong>
-              </div>
-            </div>
-            <div class="jam-stage-coach">
-              <span class="field-label">DICA DE FRASEADO</span>
-              <p class="jam-coach-text" style="margin:0;font-size:15px;">${data.coachTip}</p>
-            </div>
-            <div class="jam-stage-next">
-              <span class="field-label">PRÓXIMO</span>
+            <div class="subcard jam-next-box">
+              <span class="field-label">Próximo Acorde</span>
               <div class="jam-next-chord-row">
-                <span class="roman-badge jam-next-roman">${data.nextChord.roman}</span>
-                <strong class="jam-next-symbol" style="font-size:32px;">${data.nextChord.symbol}</strong>
+                <span class="roman-badge jam-next-roman">${escapeHtml(data.nextChord.roman)}</span>
+                <strong class="jam-next-symbol">${escapeHtml(data.nextChord.symbol)}</strong>
+              </div>
+
+              <div class="jam-coach-box">
+                <span class="field-label icon-label" style="margin-bottom:4px;">${icon('sparkles', 12, 'text-gold')} Dica de Fraseado ao Vivo</span>
+                <p class="small jam-coach-text" style="margin:0;color:var(--text-primary);">${escapeHtml(data.coachTip)}</p>
               </div>
             </div>
           </div>
 
-          <div class="card" style="padding:18px;">
-            <div class="fretboard-scroll" id="stage-jam-fretboard-mount"></div>
+          <!-- Clickable Progression Strip -->
+          <div class="jam-timeline-strip">
+            ${timeline.items.map((it, idx) => `
+              <button type="button" class="jam-ch-pill ${idx === this.state.activeChordIdx ? 'active' : ''}" data-jam-ch-idx="${idx}">
+                <span class="small muted-text">${escapeHtml(it.roman)}</span>
+                <strong>${escapeHtml(it.symbol)}</strong>
+              </button>
+            `).join('')}
           </div>
-        </div>
-      ` : ''}
+        </section>
+
+        <!-- Live Synchronized 24-Fret Improvisation Board -->
+        <section class="card">
+          <div class="controls-split" style="margin-bottom:10px;">
+            <div>
+              <h3 class="section-title icon-label" style="margin-bottom:6px;">
+                ${icon('radio', 16, 'text-gold')} Guia no Braço: <span class="text-gold jam-active-scale-lbl">${escapeHtml(data.activeScaleLabel)}</span>
+              </h3>
+              <div class="segmented-tabs compact" role="tablist" aria-label="Modo de guia no braço">
+                <button type="button" class="seg-tab ${this.state.guideMode === 'scale_targets' ? 'active' : ''}" role="tab" aria-selected="${this.state.guideMode === 'scale_targets'}" data-jam-gm="scale_targets">Escala + Notas-Alvo</button>
+                <button type="button" class="seg-tab ${this.state.guideMode === 'auto_scale' ? 'active' : ''}" role="tab" aria-selected="${this.state.guideMode === 'auto_scale'}" data-jam-gm="auto_scale">IA por Acorde</button>
+                <button type="button" class="seg-tab ${this.state.guideMode === 'arpeggio' ? 'active' : ''}" role="tab" aria-selected="${this.state.guideMode === 'arpeggio'}" data-jam-gm="arpeggio">Só Arpejo</button>
+                <button type="button" class="seg-tab ${this.state.guideMode === 'fixed_scale' ? 'active' : ''}" role="tab" aria-selected="${this.state.guideMode === 'fixed_scale'}" data-jam-gm="fixed_scale">Escala Fixa</button>
+              </div>
+            </div>
+
+            <div class="action-bar">
+              ${this.state.guideMode === 'scale_targets' || this.state.guideMode === 'fixed_scale' ? `
+                <select id="jam-scale-sel" class="select-control select-xs" aria-label="Escala da jam">
+                  ${Theory.getScales().filter((s) => s.id !== 'chromatic').map((s) => `<option value="${escapeHtml(s.id)}" ${s.id === this.state.scaleId ? 'selected' : ''}>${escapeHtml(s.name)}</option>`).join('')}
+                </select>
+              ` : ''}
+              <select id="jam-focus-sel" class="select-control select-xs" aria-label="Região ou CAGED">
+                <option value="full" ${this.state.neckFocus === 'full' ? 'selected' : ''}>Braço Inteiro (0–24)</option>
+                <option value="0-12" ${this.state.neckFocus === '0-12' ? 'selected' : ''}>Casas 0–12</option>
+                <option value="5-12" ${this.state.neckFocus === '5-12' ? 'selected' : ''}>Casas 5–12</option>
+                <option value="12-24" ${this.state.neckFocus === '12-24' ? 'selected' : ''}>Casas 12–24</option>
+                ${['C', 'A', 'G', 'E', 'D'].map((l) => `<option value="${l}" ${this.state.neckFocus === l ? 'selected' : ''}>Box CAGED ${l}</option>`).join('')}
+              </select>
+              <select id="jam-disp-sel" class="select-control select-xs" aria-label="Rótulo das notas">
+                <option value="notes" ${this.state.displayMode === 'notes' ? 'selected' : ''}>Notas</option>
+                <option value="intervals" ${this.state.displayMode === 'intervals' ? 'selected' : ''}>Intervalos</option>
+                <option value="degrees" ${this.state.displayMode === 'degrees' ? 'selected' : ''}>Graus</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="fretboard-scroll" id="jam-fretboard-mount"></div>
+
+          <div class="fretboard-legend">
+            <div class="legend-items">
+              ${this.renderLegendHTML()}
+            </div>
+          </div>
+        </section>
+
+        <!-- Fullscreen Stage Jam Mode -->
+        ${this.state.stageMode ? `
+          <div class="stage-overlay" id="jam-stage-overlay" role="dialog" aria-modal="true" aria-label="Jam Mode — Tela Cheia">
+            <div class="stage-header">
+              <div>
+                <h2 class="stage-title">${escapeHtml(timeline.title)}</h2>
+                <div class="stage-beat-dots">
+                  <span class="beat-dot ${this.state.activeBeat === 0 ? 'on' : ''}">1</span>
+                  <span class="beat-dot ${this.state.activeBeat === 1 ? 'on' : ''}">2</span>
+                  <span class="beat-dot ${this.state.activeBeat === 2 ? 'on' : ''}">3</span>
+                  <span class="beat-dot ${this.state.activeBeat === 3 ? 'on' : ''}">4</span>
+                  <span class="mono-text muted-text jam-bpm-live" style="margin-left:10px;">${this.state.bpm} BPM</span>
+                  <span class="badge badge-gold jam-active-scale-lbl" style="margin-left:8px;">${escapeHtml(data.activeScaleLabel)}</span>
+                </div>
+              </div>
+              <div class="action-bar stable-actions">
+                <button type="button" id="stage-jam-play" class="btn btn-primary btn-play-toggle">${icon(this.state.isPlaying ? 'stop' : 'play', 14)}<span>${this.state.isPlaying ? 'Parar Jam' : 'Iniciar Jam'}</span></button>
+                <button type="button" id="stage-jam-close" class="btn btn-ghost">${icon('minimize', 15)} Sair da Tela Cheia</button>
+              </div>
+            </div>
+
+            <div class="jam-stage-banner">
+              <div class="jam-stage-now">
+                <span class="field-label">TOCANDO AGORA</span>
+                <div class="jam-big-chord-row">
+                  <span class="roman-badge jam-now-roman">${escapeHtml(data.curChord.roman)}</span>
+                  <strong class="jam-now-symbol" style="font-size:44px;">${escapeHtml(data.curChord.symbol)}</strong>
+                </div>
+              </div>
+              <div class="jam-stage-coach">
+                <span class="field-label">DICA DE FRASEADO</span>
+                <p class="jam-coach-text" style="margin:0;font-size:15px;">${escapeHtml(data.coachTip)}</p>
+              </div>
+              <div class="jam-stage-next">
+                <span class="field-label">PRÓXIMO</span>
+                <div class="jam-next-chord-row">
+                  <span class="roman-badge jam-next-roman">${escapeHtml(data.nextChord.roman)}</span>
+                  <strong class="jam-next-symbol" style="font-size:32px;">${escapeHtml(data.nextChord.symbol)}</strong>
+                </div>
+              </div>
+            </div>
+
+            <div class="card" style="padding:18px;">
+              <div class="fretboard-scroll" id="stage-jam-fretboard-mount"></div>
+            </div>
+          </div>
+        ` : ''}
+      ` : `
+        <section class="card empty-state">
+          <h3>Nenhum acorde encontrado nesta música</h3>
+          <p class="muted-text">${escapeHtml(timeline.emptyReason)}</p>
+          <div class="action-bar" style="justify-content:center;margin-top:12px;">
+            <button type="button" id="jam-go-composer-empty" class="btn btn-primary btn-sm">${icon('composer', 14)} Abrir Compositor</button>
+            <button type="button" id="jam-back-progs" class="btn btn-ghost btn-sm">Usar Progressões Prontas</button>
+          </div>
+        </section>
+      `}
     `;
 
     // Render fretboards immediately
-    const fbOpts = {
-      tuning,
-      startFret: data.startFret,
-      endFret: data.endFret,
-      displayMode: this.state.displayMode,
-      positions: data.positions,
-      cagedBoxes: data.cagedBoxes,
-      interactive: true,
-    };
-    renderFretboard(container.querySelector('#jam-fretboard-mount'), { ...fbOpts, id: 'jam-fb-svg-0' });
-    const stageFb = container.querySelector('#stage-jam-fretboard-mount');
-    if (stageFb) renderFretboard(stageFb, { ...fbOpts, id: 'jam-fb-svg-1' });
+    if (data) {
+      const fbOpts = {
+        tuning,
+        startFret: data.startFret,
+        endFret: data.endFret,
+        displayMode: this.state.displayMode,
+        positions: data.positions,
+        cagedBoxes: data.cagedBoxes,
+        interactive: true,
+      };
+      renderFretboard(container.querySelector('#jam-fretboard-mount'), { ...fbOpts, id: 'jam-fb-svg-0' });
+      const stageFb = container.querySelector('#stage-jam-fretboard-mount');
+      if (stageFb) renderFretboard(stageFb, { ...fbOpts, id: 'jam-fb-svg-1' });
+    }
 
     this.bindEvents(container, app, timeline);
   },
@@ -846,21 +968,44 @@ export const ModJam = {
     container.querySelector('#jam-play-btn')?.addEventListener('click', togglePlay);
     container.querySelector('#stage-jam-play')?.addEventListener('click', togglePlay);
 
+    const closeStage = () => {
+      this.state.stageMode = false;
+      this.render(container, app);
+    };
+
     container.querySelector('#jam-stage-btn')?.addEventListener('click', () => {
       this.state.stageMode = true;
       this.render(container, app);
     });
-    container.querySelector('#stage-jam-close')?.addEventListener('click', () => {
-      this.state.stageMode = false;
-      this.render(container, app);
-    });
+    container.querySelector('#stage-jam-close')?.addEventListener('click', closeStage);
+
+    const stageOverlay = container.querySelector('#jam-stage-overlay');
+    if (stageOverlay) {
+      this._stageA11yCleanup = attachModalAccessibility(stageOverlay, {
+        onClose: closeStage,
+        initialFocus: stageOverlay.querySelector('#stage-jam-close'),
+      });
+    }
 
     container.querySelectorAll('[data-jam-src]').forEach((btn) => {
       btn.addEventListener('click', () => {
         this.state.sourceType = btn.dataset.jamSrc;
         this.state.activeChordIdx = 0;
+        this.state.manualScaleOverride = false;
+        if (this.state.sourceType === 'song') {
+          const songs = Storage.getSongs();
+          const s = songs.find((x) => x.id === this.state.songId) || songs[0];
+          if (s && s.bpm) this.state.bpm = s.bpm;
+        }
         this.restartIfPlaying(container, app);
       });
+    });
+
+    container.querySelector('#jam-back-progs')?.addEventListener('click', () => {
+      this.state.sourceType = 'progression';
+      this.state.activeChordIdx = 0;
+      this.state.manualScaleOverride = false;
+      this.render(container, app);
     });
 
     container.querySelector('#jam-key-sel')?.addEventListener('change', (e) => {
@@ -897,15 +1042,15 @@ export const ModJam = {
 
     container.querySelector('#jam-song-sel')?.addEventListener('change', (e) => {
       this.state.songId = e.target.value;
+      this.state.manualScaleOverride = false;
       const s = Storage.getSongs().find((x) => x.id === this.state.songId);
       if (s && s.bpm) this.state.bpm = s.bpm;
       this.state.activeChordIdx = 0;
       this.restartIfPlaying(container, app);
     });
 
-    container.querySelector('#jam-go-composer')?.addEventListener('click', () => {
-      app.navigate('composer');
-    });
+    container.querySelector('#jam-go-composer')?.addEventListener('click', () => app.navigate('composer'));
+    container.querySelector('#jam-go-composer-empty')?.addEventListener('click', () => app.navigate('composer'));
 
     // Mixer toggles
     container.querySelector('#jam-tog-chords')?.addEventListener('click', () => { this.state.chordsOn = !this.state.chordsOn; this.render(container, app); });
@@ -922,7 +1067,8 @@ export const ModJam = {
 
     // BPM / Cadence / Drums
     const syncBpmInputs = (val) => {
-      this.state.bpm = Math.max(40, Math.min(200, Math.round(Number(val) || 100)));
+      const num = Number(val);
+      this.state.bpm = Number.isFinite(num) ? Math.max(40, Math.min(200, Math.round(num))) : 100;
       const r = container.querySelector('#jam-bpm-range');
       const n = container.querySelector('#jam-bpm-num');
       if (r) r.value = this.state.bpm;
@@ -956,6 +1102,7 @@ export const ModJam = {
     });
     container.querySelector('#jam-scale-sel')?.addEventListener('change', (e) => {
       this.state.scaleId = e.target.value;
+      this.state.manualScaleOverride = true;
       this.updateLiveStageDOM(container, timeline, this.state.activeChordIdx);
     });
     container.querySelector('#jam-focus-sel')?.addEventListener('change', (e) => {
@@ -974,8 +1121,11 @@ export const ModJam = {
         this.state.activeChordIdx = idx;
         this.updateLiveStageDOM(container, timeline, idx);
         const item = timeline.items[idx];
-        if (!this.state.isPlaying && item && item.voicing) {
-          AudioEngine.playChord(item.voicing.stringNotes.filter((n) => !n.muted).map((n) => n.midi));
+        if (!this.state.isPlaying && item) {
+          const midis = item.voicing
+            ? item.voicing.stringNotes.filter((n) => !n.muted).map((n) => n.midi)
+            : Theory.getChordType(item.type).intervals.map((iv) => 48 + item.rootPc + iv);
+          AudioEngine.playChord(midis);
         }
       });
     });

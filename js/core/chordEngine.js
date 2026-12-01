@@ -46,32 +46,29 @@ export const ChordEngine = {
       const templates = Theory.chordsData.cagedTemplates[chordTypeId];
       for (const tpl of templates) {
         const baseRootPc = Theory.getFretPc(tpl.rootString, tpl.baseRootFret, tuning);
-        let shift = Theory.mod12(rPc - baseRootPc);
+        const shift = Theory.mod12(rPc - baseRootPc);
         for (const octaveShift of [0, 12]) {
           const s = shift + octaveShift;
           const shifted = tpl.offsets.map((f) => (f === -1 ? -1 : f + s));
           const maxF = Math.max(...shifted.filter((f) => f >= 0));
           const minPos = Math.min(...shifted.filter((f) => f > 0), 99);
-          if (maxF > 17) continue;
+          if (maxF > 18) continue;
           if (s > 0 && maxF - (minPos === 99 ? 0 : minPos) > 4) continue;
           const isOpen = shifted.some((f) => f === 0) && maxF <= 4;
-          const label = isOpen
-            ? `Aberto (CAGED ${tpl.caged})`
-            : `Pestana ${minPos}ª casa · CAGED ${tpl.caged}`;
           addIfValid(shifted, {
             caged: tpl.caged,
-            label,
+            templateOpen: isOpen,
+            templateMinPos: minPos === 99 ? 0 : minPos,
             priorityBonus: isOpen ? 35 : 22,
           });
         }
       }
     }
 
-    // 2. Algorithmic voicing generator across fret windows (0..14)
+    // 2. Algorithmic voicing generator across fret windows (0..16, enabling 'extreme' 16+)
     const minSounding = ct.id === '5' ? 2 : Math.min(4, Math.max(3, requiredPcs.length));
-    const maxFretLimit = 16;
+    const maxFretLimit = 19;
 
-    // Precompute valid frets per string
     const validFretsPerString = [];
     for (let s = 0; s < numStrings; s++) {
       const list = [];
@@ -83,28 +80,29 @@ export const ChordEngine = {
       validFretsPerString.push(list);
     }
 
-    // Search open window (0..4) + movable windows (1..13)
     const windows = [{ min: 0, max: 4, allowOpen: true }];
-    for (let start = 1; start <= 13; start++) {
+    for (let start = 1; start <= 16; start++) {
       windows.push({ min: start, max: Math.min(start + 3, maxFretLimit), allowOpen: false });
     }
 
-    const candidatesPerWindow = 40;
+    const candidatesPerWindow = 90;
 
     for (const win of windows) {
+      // Place sounding frets BEFORE -1 so low-string bass voicings are explored first
       const stringOpts = validFretsPerString.map((frets) => {
-        const opts = [-1]; // muted
+        const opts = [];
         for (const f of frets) {
           if (f === 0 && win.allowOpen) opts.push(0);
           else if (f >= win.min && f <= win.max && f > 0) opts.push(f);
         }
+        opts.push(-1); // muted
         return opts;
       });
 
       let winFound = 0;
       const current = new Array(numStrings).fill(-1);
 
-      const dfs = (sIdx, soundingCount, minNonZero, maxNonZero, firstSounding, lastSounding, innerMutes) => {
+      const dfs = (sIdx, soundingCount, minNonZero, maxNonZero, firstSounding, lastSounding, innerMutes, pendingMutes) => {
         if (winFound >= candidatesPerWindow) return;
         if (soundingCount + (numStrings - sIdx) < minSounding) return;
 
@@ -113,7 +111,6 @@ export const ChordEngine = {
           if (ct.id === '5' && soundingCount > 4) return;
           if (!win.allowOpen && minNonZero !== win.min) return;
 
-          // Check required pitch classes
           const present = new Set();
           for (let i = 0; i < numStrings; i++) {
             if (current[i] >= 0) {
@@ -124,7 +121,6 @@ export const ChordEngine = {
             if (!present.has(req)) return;
           }
 
-          // Quick span & finger feasibility check
           const nonZeroFrets = current.filter((f) => f > 0);
           if (nonZeroFrets.length > 0) {
             const span = maxNonZero - minNonZero;
@@ -132,7 +128,6 @@ export const ChordEngine = {
             const atMin = nonZeroFrets.filter((f) => f === minNonZero).length;
             const aboveMin = nonZeroFrets.length - atMin;
             const hasOpenInside = current.some((f, idx) => f === 0 && idx > firstSounding && idx < lastSounding);
-            // If barré is blocked by open string or requires > 4 fingers
             if (nonZeroFrets.length > 4) {
               if (hasOpenInside || aboveMin > 3) return;
             }
@@ -155,23 +150,24 @@ export const ChordEngine = {
         for (let i = 0; i < opts.length; i++) {
           const f = opts[i];
           let nextInnerMutes = innerMutes;
+          let nextPendingMutes = pendingMutes;
           let nextFirst = firstSounding;
           let nextLast = lastSounding;
 
           if (f === -1) {
+            // Trailing muted strings are NOT inner mutes — defer counting until another string sounds
             if (firstSounding !== -1) {
-              // Allow at most 1 muted string inside the voicing (for drop-2/drop-3 jazz shapes)
-              // Only count if a later string sounds; we restrict total inner mutes conservatively
-              nextInnerMutes = innerMutes + 1;
-              if (nextInnerMutes > 2) continue;
+              nextPendingMutes = pendingMutes + 1;
             }
           } else {
             if (firstSounding === -1) nextFirst = sIdx;
-            // Count actual muted strings between previous lastSounding and current sIdx
             if (lastSounding !== -1 && sIdx - lastSounding > 1) {
               const gap = sIdx - lastSounding - 1;
               if (gap > 1) continue; // never skip 2 adjacent inner strings
+              nextInnerMutes = innerMutes + gap;
+              if (nextInnerMutes > 1) continue; // allow at most 1 inner mute strictly inside voicing
             }
+            nextPendingMutes = 0;
             nextLast = sIdx;
           }
 
@@ -187,18 +183,17 @@ export const ChordEngine = {
             nextMax,
             nextFirst,
             nextLast,
-            nextInnerMutes
+            nextInnerMutes,
+            nextPendingMutes
           );
         }
       };
 
-      dfs(0, 0, 99, 0, -1, -1, 0);
+      dfs(0, 0, 99, 0, -1, -1, 0, 0);
     }
 
-    // Sort by playability score descending, then limit to top 36 diverse shapes per chord
     results.sort((a, b) => b.score - a.score);
 
-    // Deduplicate overly similar voicings in same fret window while keeping inversions & CAGED variety
     const curated = [];
     const bucketCounts = new Map();
     for (const v of results) {
@@ -208,10 +203,9 @@ export const ChordEngine = {
         curated.push(v);
         bucketCounts.set(bucket, count + 1);
       }
-      if (curated.length >= 32) break;
+      if (curated.length >= 36) break;
     }
 
-    // Assign friendly shape index
     curated.forEach((v, idx) => {
       v.shapeNumber = idx + 1;
     });
@@ -224,14 +218,17 @@ export const ChordEngine = {
    * Analyze a fret array to compute fingerings, barre, difficulty, CAGED, inversion, notes & playability score.
    */
   analyzeVoicing(frets, rootPc, chordType, tuning, forcedMeta = {}) {
+    if (!Array.isArray(frets) || !tuning || !Array.isArray(tuning.midi)) return null;
     const numStrings = tuning.strings;
+    if (frets.length !== numStrings) return null;
+
+    const rPc = Theory.mod12(rootPc);
     const soundingIndices = [];
     for (let s = 0; s < numStrings; s++) {
       if (frets[s] >= 0) soundingIndices.push(s);
     }
     if (soundingIndices.length < (chordType.id === '5' ? 2 : 3)) return null;
 
-    // Count inner mutes strictly between first and last sounding string
     const firstS = soundingIndices[0];
     const lastS = soundingIndices[soundingIndices.length - 1];
     let innerMutes = 0;
@@ -247,46 +244,41 @@ export const ChordEngine = {
     const span = nonZero.length ? maxFret - minFret : 0;
     if (span > 4) return null;
 
-    // Determine fingering & barre
     const fingeringResult = this.computeFingering(frets, minFret);
     if (!fingeringResult) return null;
 
     const { fingers, barre, fingerCount } = fingeringResult;
     if (fingerCount > 4) return null;
 
-    // Bass note & inversion
     const bassString = firstS;
     const bassMidi = Theory.getFretMidi(bassString, frets[bassString], tuning);
+    if (bassMidi === null) return null;
     const bassPc = Theory.mod12(bassMidi);
-    const bassInterval = Theory.mod12(bassPc - rootPc);
+    const bassInterval = Theory.mod12(bassPc - rPc);
 
-    let inversionIndex = chordType.intervals.indexOf(bassInterval);
-    if (inversionIndex === -1) inversionIndex = 0;
-    const invNames = ['Fundamental', '1ª Inversão', '2ª Inversão', '3ª Inversão', '4ª Inversão'];
-    const inversionName = invNames[inversionIndex] || `${inversionIndex}ª Inversão`;
+    const invInfo = Theory.getInversionInfo(bassInterval, chordType);
+    const inversionIndex = invInfo.index;
+    const inversionName = invInfo.shortLabel;
 
-    // Region classification
-    const avgFret = nonZero.length ? nonZero.reduce((a, b) => a + b, 0) / nonZero.length : 0;
     let region = 'Aberto (0-4)';
     let regionKey = 'open';
     if (openCount > 0 && maxFret <= 4) {
       region = 'Aberto (0-4)';
       regionKey = 'open';
-    } else if (minFret <= 4 && maxFret <= 5) {
-      region = 'Aberto (0-4)';
-      regionKey = 'open';
+    } else if (minFret <= 4) {
+      region = 'Grave (1-4)';
+      regionKey = 'low';
     } else if (minFret <= 9) {
       region = 'Médio (5-9)';
       regionKey = 'mid';
     } else if (minFret <= 14) {
-      region = 'Agudo (10-15)';
+      region = 'Agudo (10-14)';
       regionKey = 'high';
     } else {
-      region = 'Extremo (16+)';
+      region = 'Extremo (15+)';
       regionKey = 'extreme';
     }
 
-    // Difficulty classification
     let difficulty = 'Fácil';
     let diffScore = 0;
     if (barre) diffScore += 2;
@@ -299,11 +291,9 @@ export const ChordEngine = {
     else if (diffScore <= 3.5) difficulty = 'Médio';
     else difficulty = 'Avançado';
 
-    // Infer CAGED shape if not explicitly provided
-    const caged = forcedMeta.caged || this.inferCaged(frets, rootPc, tuning);
+    const caged = forcedMeta.caged || this.inferCaged(frets, rPc, tuning);
 
-    // Per-string details
-    const useFlats = Theory.useFlatsForRoot(rootPc);
+    const useFlats = Theory.useFlatsForRoot(rPc, chordType);
     const stringNotes = frets.map((f, sIdx) => {
       if (f < 0) {
         return {
@@ -321,7 +311,7 @@ export const ChordEngine = {
       }
       const midi = Theory.getFretMidi(sIdx, f, tuning);
       const pc = Theory.mod12(midi);
-      const iv = Theory.mod12(pc - rootPc);
+      const iv = Theory.mod12(pc - rPc);
       const ivInfo = Theory.getIntervalInfo(iv);
       return {
         string: numStrings - sIdx,
@@ -341,9 +331,8 @@ export const ChordEngine = {
       };
     });
 
-    // Playability scoring
     let score = 100 + (forcedMeta.priorityBonus || 0);
-    if (bassPc === rootPc) score += 28; // Root position preferred
+    if (bassPc === rPc) score += 28;
     if (openCount > 0 && maxFret <= 4) score += 18;
     score -= span * 6;
     score -= innerMutes * 14;
@@ -351,7 +340,6 @@ export const ChordEngine = {
     score -= minFret * 1.1;
     score += Math.min(soundingIndices.length, 6) * 4;
     if (chordType.id === '5' && soundingIndices.length <= 3) score += 15;
-    // Penalize muffled low thirds below MIDI 48
     if (soundingIndices.length >= 2) {
       const lowNotes = stringNotes.filter((n) => !n.muted);
       if (lowNotes.length >= 2 && lowNotes[1].midi - lowNotes[0].midi <= 2 && lowNotes[0].midi < 50) {
@@ -359,8 +347,16 @@ export const ChordEngine = {
       }
     }
 
-    // Descriptive label
     let label = forcedMeta.label;
+    if (!label && forcedMeta.caged && forcedMeta.templateMinPos !== undefined) {
+      if (forcedMeta.templateOpen) {
+        label = `Aberto (CAGED ${forcedMeta.caged})`;
+      } else if (barre) {
+        label = `Pestana ${barre.fret}ª casa · CAGED ${forcedMeta.caged}`;
+      } else {
+        label = `Móvel ${forcedMeta.templateMinPos}ª casa · CAGED ${forcedMeta.caged}`;
+      }
+    }
     if (!label) {
       if (openCount > 0 && maxFret <= 4) {
         label = inversionIndex === 0 ? 'Aberto' : `Aberto · ${inversionName}`;
@@ -378,11 +374,12 @@ export const ChordEngine = {
     const baseFret = maxFret <= 4 ? 1 : minFret;
 
     return {
-      id: `${tuning.id}_${rootPc}_${chordType.id}_${frets.join('_')}`,
-      rootPc,
+      id: `${tuning.id}_${rPc}_${chordType.id}_${frets.join('_')}`,
+      tuningId: tuning.id,
+      rootPc: rPc,
       chordTypeId: chordType.id,
-      symbol: Theory.getChordDisplayName(rootPc, chordType.id, bassPc),
-      baseSymbol: Theory.getChordDisplayName(rootPc, chordType.id),
+      symbol: Theory.getChordDisplayName(rPc, chordType.id, bassPc),
+      baseSymbol: Theory.getChordDisplayName(rPc, chordType.id),
       frets,
       fingers,
       barre,
@@ -426,21 +423,23 @@ export const ChordEngine = {
     const aboveMin = nonZeroIndices.filter((s) => frets[s] > minFret);
 
     let barre = null;
-    let usedFingers = new Set();
+    const usedFingers = new Set();
 
-    // Check if a barre at minFret is needed or beneficial
     const canBarre = (() => {
       if (atMin.length < 2) return false;
       const bStart = atMin[0];
       const bEnd = atMin[atMin.length - 1];
-      // Cannot barre across an open string between bStart and bEnd
+      // Cannot barre across an open (0) or muted (-1) string between bStart and bEnd
       for (let s = bStart; s <= bEnd; s++) {
-        if (frets[s] === 0) return false;
+        if (frets[s] <= 0) return false;
       }
       return true;
     })();
 
-    const needsBarre = nonZeroIndices.length > 4 || (atMin.length >= 3 && aboveMin.length >= 2) || (canBarre && atMin.length >= 2 && aboveMin.length >= 3);
+    const needsBarre =
+      nonZeroIndices.length > 4 ||
+      (atMin.length >= 3 && aboveMin.length >= 2) ||
+      (canBarre && atMin.length >= 2 && aboveMin.length >= 3);
 
     if (needsBarre && canBarre) {
       barre = {
@@ -453,7 +452,6 @@ export const ChordEngine = {
       });
       usedFingers.add(1);
 
-      // Assign fingers 2, 3, 4 to notes above minFret sorted by fret then string
       const sortedAbove = aboveMin.slice().sort((a, b) => (frets[a] - frets[b]) || (a - b));
       if (sortedAbove.length > 3) return null;
       let nextFinger = 2;
@@ -467,15 +465,12 @@ export const ChordEngine = {
 
     if (nonZeroIndices.length > 4) return null;
 
-    // Assign fingers 1..4 without barre, ordered by fret then low-to-high string
     const sorted = nonZeroIndices.slice().sort((a, b) => (frets[a] - frets[b]) || (a - b));
-    // Prefer matching finger offset to fret offset when ergonomic
     let nextFinger = 1;
     for (const s of sorted) {
       const fOffset = frets[s] - minFret + 1;
       const assigned = Math.max(nextFinger, Math.min(4, fOffset));
       if (assigned > 4) {
-        // fallback sequential
         sorted.forEach((idx, i) => {
           fingers[idx] = i + 1;
         });
@@ -494,7 +489,7 @@ export const ChordEngine = {
    */
   inferCaged(frets, rootPc, tuning) {
     const numStrings = tuning.strings;
-    const offset = numStrings === 7 ? 1 : 0; // map 7-string E..e to indices 1..6
+    const offset = numStrings === 7 ? 1 : 0;
     const rootStrings = [];
     for (let s = offset; s < numStrings; s++) {
       if (frets[s] >= 0 && Theory.getFretPc(s, frets[s], tuning) === rootPc) {
@@ -506,27 +501,25 @@ export const ChordEngine = {
     const nonZero = frets.filter((f) => f > 0);
     const avg = nonZero.length ? nonZero.reduce((a, b) => a + b, 0) / nonZero.length : 0;
 
-    if (lowRoot.s === 0) {
-      return lowRoot.fret >= avg ? 'G' : 'E';
-    }
-    if (lowRoot.s === 1) {
-      return lowRoot.fret >= avg + 0.4 ? 'C' : 'A';
-    }
-    if (lowRoot.s === 2) {
-      return 'D';
-    }
+    if (lowRoot.s === 0) return lowRoot.fret >= avg ? 'G' : 'E';
+    if (lowRoot.s === 1) return lowRoot.fret >= avg + 0.4 ? 'C' : 'A';
     return 'D';
   },
 
   /**
    * Reverse Chord Finder:
-   * Given an array of { midi, pc } or raw pitch classes, returns ranked matching chords.
+   * Given an array of { midi, pc } or raw pitch classes (0..11), returns ranked matching chords.
    */
   identifyChord(selectedNotes) {
-    if (!selectedNotes || selectedNotes.length < 2) return [];
-    const sorted = selectedNotes.slice().sort((a, b) => (a.midi || 0) - (b.midi || 0));
-    const bassPc = Theory.mod12(sorted[0].pc);
-    const uniquePcs = [...new Set(sorted.map((n) => Theory.mod12(n.pc)))];
+    if (!Array.isArray(selectedNotes) || selectedNotes.length < 2) return [];
+    const normalized = selectedNotes.map((item, idx) =>
+      typeof item === 'number'
+        ? { midi: idx, pc: Theory.mod12(item) }
+        : { midi: Number.isFinite(Number(item?.midi)) ? Number(item.midi) : idx, pc: Theory.mod12(item?.pc) }
+    );
+    const sorted = normalized.slice().sort((a, b) => a.midi - b.midi);
+    const bassPc = sorted[0].pc;
+    const uniquePcs = [...new Set(sorted.map((n) => n.pc))];
     if (uniquePcs.length < 2) return [];
 
     const matches = [];
@@ -537,7 +530,6 @@ export const ChordEngine = {
         const ctPcs = ct.intervals.map((iv) => Theory.mod12(rootPc + iv));
         const reqPcs = ct.required.map((iv) => Theory.mod12(rootPc + iv));
 
-        // Every selected note must belong to chord, and all required notes must be present
         const extraNotes = uniquePcs.filter((p) => !ctPcs.includes(p));
         const missingReq = reqPcs.filter((p) => !uniquePcs.includes(p));
         const missingOpt = ctPcs.filter((p) => !uniquePcs.includes(p));
@@ -548,7 +540,6 @@ export const ChordEngine = {
         let confidence = 100;
         confidence -= missingOpt.length * 8;
         if (!isRootBass) confidence -= 10;
-        // Prefer simpler chord definitions when identical note set
         confidence -= Math.max(0, ct.intervals.length - uniquePcs.length) * 5;
         if (ct.category === 'Tríades' || ct.category === 'Tétrades (7ª)') confidence += 4;
 
@@ -568,7 +559,6 @@ export const ChordEngine = {
     }
 
     matches.sort((a, b) => b.confidence - a.confidence || (a.isInversion ? 1 : 0) - (b.isInversion ? 1 : 0));
-    // Deduplicate by symbol
     const seen = new Set();
     return matches.filter((m) => {
       if (seen.has(m.symbol)) return false;
@@ -577,11 +567,7 @@ export const ChordEngine = {
     }).slice(0, 10);
   },
 
-  /**
-   * Computes total library count estimate for display badge.
-   */
   getTotalCatalogEstimate() {
-    // 12 roots * 30 chord types * ~31 average playable shapes = 11,000+ shapes per tuning
     return 11400;
   },
 };

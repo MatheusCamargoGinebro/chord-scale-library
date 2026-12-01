@@ -7,18 +7,39 @@
 import { Theory } from './theory.js';
 import { ChordEngine } from './chordEngine.js';
 
+function pairVoicesTopDown(prevNotes, nextNotes) {
+  const topPrev = prevNotes.slice(-4);
+  const topNext = nextNotes.slice(-4);
+  const count = Math.min(topPrev.length, topNext.length);
+  // Align from soprano downward so the highest voice always pairs with the highest voice
+  const pAligned = topPrev.slice(topPrev.length - count);
+  const nAligned = topNext.slice(topNext.length - count);
+  const movements = [];
+  let totalSemitones = 0;
+
+  for (let v = 0; v < count; v++) {
+    const delta = nAligned[v].midi - pAligned[v].midi;
+    totalSemitones += Math.abs(delta);
+    movements.push({
+      from: pAligned[v].note,
+      to: nAligned[v].note,
+      delta,
+      type: delta === 0 ? 'Nota Comum' : Math.abs(delta) <= 2 ? 'Grau Conjunto' : 'Salto',
+    });
+  }
+  return { movements, totalSemitones };
+}
+
 export const HarmonyAI = {
   /**
    * Suggests the best scales to improvise over a given chord (rootPc, chordTypeId).
+   * Supports root-shifted parent scales (e.g., Locrian #2 = Melodic Minor b3 above m7b5).
    */
   suggestScalesForChord(rootPc, chordTypeId) {
     const rPc = Theory.mod12(rootPc);
     const ct = Theory.getChordType(chordTypeId);
     const chordPcs = new Set(ct.intervals.map((iv) => Theory.mod12(rPc + iv)));
-    const useFlats = Theory.useFlatsForRoot(rPc);
-    const rootName = Theory.pcToNote(rPc, useFlats);
 
-    const suggestions = [];
     const rules = {
       maj: ['major', 'lydian', 'pentatonic_major', 'mixolydian', 'bebop_major'],
       min: ['natural_minor', 'dorian', 'pentatonic_minor', 'phrygian', 'melodic_minor'],
@@ -26,47 +47,77 @@ export const HarmonyAI = {
       '7': ['mixolydian', 'blues', 'bebop_dominant', 'lydian_dominant', 'pentatonic_minor'],
       maj7: ['major', 'lydian', 'pentatonic_major', 'bebop_major'],
       m7: ['dorian', 'natural_minor', 'pentatonic_minor', 'blues', 'phrygian'],
-      m7b5: ['locrian', 'melodic_minor'],
-      dim: ['diminished_wh', 'harmonic_minor'],
-      dim7: ['diminished_wh', 'harmonic_minor'],
-      aug: ['whole_tone', 'lydian'],
+      mMaj7: ['melodic_minor', 'harmonic_minor', 'pentatonic_minor'],
+      m7b5: ['locrian', { scaleId: 'melodic_minor', rootShift: 3, customLabel: 'Lócrio #2 (Menor Melódica b3 acima)' }],
+      dim: ['diminished_wh', { scaleId: 'harmonic_minor', rootShift: 1, customLabel: 'Menor Harmônica (1 semitom acima)' }],
+      dim7: ['diminished_wh', { scaleId: 'harmonic_minor', rootShift: 1, customLabel: 'Menor Harmônica (1 semitom acima)' }],
+      aug: ['whole_tone', { scaleId: 'melodic_minor', rootShift: 9, customLabel: 'Lídio Aumentado (Menor Melódica 3ª abaixo)' }],
       '7#5': ['whole_tone', 'altered', 'phrygian_dominant'],
       '7b5': ['lydian_dominant', 'whole_tone', 'altered'],
       '7b9': ['diminished_hw', 'phrygian_dominant', 'altered'],
       '7#9': ['altered', 'blues', 'diminished_hw'],
-      maj7_11: ['lydian'],
       'maj7#11': ['lydian', 'pentatonic_major'],
-      sus2: ['major', 'mixolydian', 'pentatonic_major'],
-      sus4: ['mixolydian', 'dorian', 'pentatonic_major'],
+      sus2: ['major', 'mixolydian', 'pentatonic_major', 'lydian'],
+      sus4: ['mixolydian', 'dorian', 'major', 'pentatonic_minor'],
+      '7sus4': ['mixolydian', 'dorian', 'pentatonic_minor'],
+      add9: ['major', 'lydian', 'pentatonic_major'],
+      madd9: ['dorian', 'natural_minor', 'melodic_minor', 'pentatonic_minor'],
+      '69': ['major', 'lydian', 'pentatonic_major'],
       '9': ['mixolydian', 'bebop_dominant', 'lydian_dominant', 'blues'],
       m9: ['dorian', 'natural_minor', 'pentatonic_minor'],
       maj9: ['major', 'lydian', 'pentatonic_major'],
+      '11': ['mixolydian', 'dorian', 'pentatonic_minor'],
+      m11: ['dorian', 'natural_minor', 'pentatonic_minor'],
       '13': ['mixolydian', 'lydian_dominant', 'bebop_dominant'],
       '6': ['major', 'pentatonic_major', 'lydian'],
       m6: ['dorian', 'melodic_minor'],
     };
 
-    const preferredIds = rules[chordTypeId] || ['major', 'dorian', 'mixolydian', 'pentatonic_minor'];
+    const qualityFallback = {
+      Maior: ['major', 'lydian', 'pentatonic_major'],
+      Menor: ['dorian', 'natural_minor', 'pentatonic_minor'],
+      Dominante: ['mixolydian', 'lydian_dominant', 'blues'],
+      Alterado: ['altered', 'whole_tone', 'diminished_hw'],
+      Diminuto: ['diminished_wh'],
+      'Meio-Diminuto': ['locrian'],
+      Aumentado: ['whole_tone'],
+      Suspenso: ['mixolydian', 'dorian', 'major'],
+      Neutro: ['pentatonic_minor', 'dorian', 'blues'],
+    };
 
-    for (const scId of preferredIds) {
+    const entries = rules[chordTypeId] || qualityFallback[ct.quality] || ['major', 'dorian', 'mixolydian'];
+    const suggestions = [];
+
+    for (const entry of entries) {
+      const scId = typeof entry === 'string' ? entry : entry.scaleId;
+      const shift = typeof entry === 'string' ? 0 : (entry.rootShift || 0);
+      const customLabel = typeof entry === 'string' ? null : entry.customLabel;
       const sc = Theory.getScale(scId);
       if (!sc) continue;
-      const scPcs = new Set(sc.intervals.map((iv) => Theory.mod12(rPc + iv)));
+
+      const scaleRoot = Theory.mod12(rPc + shift);
+      const useFlats = Theory.useFlatsForRoot(scaleRoot, sc.intervals);
+      const scaleRootName = Theory.pcToNote(scaleRoot, useFlats);
+      const scPcs = new Set(sc.intervals.map((iv) => Theory.mod12(scaleRoot + iv)));
+
       let hits = 0;
       chordPcs.forEach((p) => {
         if (scPcs.has(p)) hits++;
       });
       const match = Math.round((hits / chordPcs.size) * 100);
 
-      // Identify color/tension notes (in scale but not in chord)
       const tensions = sc.intervals
-        .filter((iv) => !chordPcs.has(Theory.mod12(rPc + iv)))
-        .map((iv) => `${Theory.getIntervalInfo(iv).short} (${Theory.pcToNote(rPc + iv, useFlats)})`);
+        .filter((iv) => !chordPcs.has(Theory.mod12(scaleRoot + iv)))
+        .map((iv) => {
+          const notePc = Theory.mod12(scaleRoot + iv);
+          const relIv = Theory.mod12(notePc - rPc);
+          return `${Theory.getIntervalInfo(relIv).short} (${Theory.pcToNote(notePc, useFlats)})`;
+        });
 
       suggestions.push({
         scaleId: sc.id,
-        rootPc: rPc,
-        title: `${rootName} ${sc.name}`,
+        rootPc: scaleRoot,
+        title: customLabel ? `${scaleRootName} ${sc.name} — ${customLabel}` : `${scaleRootName} ${sc.name}`,
         match,
         mood: sc.mood,
         characteristic: sc.characteristic,
@@ -85,28 +136,35 @@ export const HarmonyAI = {
    */
   suggestArpeggiosForProgression(keyPc, progChords) {
     const useFlats = Theory.useFlatsForRoot(keyPc);
-    return progChords.map((ch) => {
+    const directMap = {
+      maj: 'maj7', maj7: 'maj7', maj9: 'maj7', 'maj7#11': 'maj7', '6': 'maj7', '69': 'maj7', add9: 'maj',
+      sus2: 'maj', sus4: 'maj',
+      min: 'm7', m7: 'm7', m9: 'm7', m6: 'm7', m11: 'm7', madd9: 'min', mMaj7: 'min',
+      '7': '7', '9': '7', '11': '7', '13': '7', '7sus4': '7', '7#9': '7', '7b9': '7', '7#5': 'aug', '7b5': '7',
+      m7b5: 'm7b5', dim: 'dim7', dim7: 'dim7', aug: 'aug', '5': 'min',
+    };
+
+    return (progChords || []).map((ch) => {
       const cRoot = Theory.mod12(keyPc + ch.degree);
       const chordName = Theory.getChordDisplayName(cRoot, ch.type);
       const recs = [];
 
-      // Direct arpeggio
-      const directMap = {
-        maj: 'maj7', maj7: 'maj7', maj9: 'maj7', 'maj7#11': 'maj7', '6': 'maj7', add9: 'maj',
-        min: 'm7', m7: 'm7', m9: 'm7', m6: 'm7', m11: 'm7',
-        '7': '7', '9': '7', '13': '7', '7#9': '7', '7b9': '7', '7#5': 'aug', '7b5': '7',
-        m7b5: 'm7b5', dim: 'dim7', dim7: 'dim7', aug: 'aug', '5': 'min',
-      };
-      const primaryArp = directMap[ch.type] || 'maj7';
+      // Diatonic V triad should suggest Dominant 7 arpeggio (b7 stays in key), not Maj7
+      const isDiatonicV = ch.type === 'maj' && Theory.mod12(ch.degree) === 7;
+      const primaryArp = isDiatonicV ? '7' : (directMap[ch.type] || 'maj');
+      const arpObj = Theory.getArpeggio(primaryArp);
+      const isTriadArp = arpObj.intervals.length <= 3;
+
       recs.push({
-        label: `${Theory.pcToNote(cRoot, useFlats)}${Theory.getArpeggio(primaryArp).symbol}`,
+        label: `${Theory.pcToNote(cRoot, useFlats)}${arpObj.symbol}`,
         rootPc: cRoot,
         arpId: primaryArp,
-        role: 'Arpejo Direto (Notas-alvo 1-3-5-7)',
+        role: isTriadArp
+          ? 'Arpejo Direto (Tríade 1-3-5)'
+          : 'Arpejo Direto (Notas-alvo 1-3-5-7)',
       });
 
-      // Upper-structure superimposition (Jazz/Fusion secret!)
-      if (['maj', 'maj7', 'maj9', 'maj7#11'].includes(ch.type)) {
+      if (['maj', 'maj7', 'maj9', 'maj7#11', '6', '69', 'add9'].includes(ch.type) && !isDiatonicV) {
         const thirdPc = Theory.mod12(cRoot + 4);
         recs.push({
           label: `${Theory.pcToNote(thirdPc, useFlats)}m7`,
@@ -114,7 +172,7 @@ export const HarmonyAI = {
           arpId: 'm7',
           role: 'Superposição (destaca 3, 5, 7 e 9ª)',
         });
-      } else if (['min', 'm7', 'm9', 'm11'].includes(ch.type)) {
+      } else if (['min', 'm7', 'm9', 'm11', 'madd9'].includes(ch.type)) {
         const b3Pc = Theory.mod12(cRoot + 3);
         recs.push({
           label: `${Theory.pcToNote(b3Pc, useFlats)}maj7`,
@@ -122,7 +180,7 @@ export const HarmonyAI = {
           arpId: 'maj7',
           role: 'Superposição (destaca b3, 5, b7 e 9ª)',
         });
-      } else if (['7', '9', '13', '7b9', '7#9'].includes(ch.type)) {
+      } else if (['7', '9', '13', '11', '7sus4'].includes(ch.type) || isDiatonicV) {
         const thirdPc = Theory.mod12(cRoot + 4);
         recs.push({
           label: `${Theory.pcToNote(thirdPc, useFlats)}m7b5`,
@@ -137,6 +195,22 @@ export const HarmonyAI = {
           arpId: 'dim7',
           role: 'Tensão b9 (resolução forte pro próximo acorde)',
         });
+      } else if (ch.type === '7b9') {
+        const thirdPc = Theory.mod12(cRoot + 4);
+        recs.push({
+          label: `${Theory.pcToNote(thirdPc, useFlats)}dim7`,
+          rootPc: thirdPc,
+          arpId: 'dim7',
+          role: 'Superposição 7b9 (notas 3, 5, b7 e b9 — sem choque de 9ª natural)',
+        });
+      } else if (ch.type === '7#9') {
+        const b3Pc = Theory.mod12(cRoot + 3);
+        recs.push({
+          label: `${Theory.pcToNote(b3Pc, useFlats)}maj7`,
+          rootPc: b3Pc,
+          arpId: 'maj7',
+          role: 'Superposição Alterada (destaca #9, 5, b7 e 9ª alterada)',
+        });
       }
 
       return { chordName, roman: ch.roman, recommendations: recs };
@@ -148,10 +222,9 @@ export const HarmonyAI = {
    */
   suggestSubstitutions(rootPc, chordTypeId, keyPc = rootPc) {
     const rPc = Theory.mod12(rootPc);
-    const useFlats = Theory.useFlatsForRoot(keyPc);
-    const subs = [];
-
     const ct = Theory.getChordType(chordTypeId);
+    const useFlats = Theory.useFlatsForRoot(keyPc, ct);
+    const subs = [];
 
     if (ct.quality === 'Dominante' || ct.quality === 'Alterado') {
       const tritonePc = Theory.mod12(rPc + 6);
@@ -225,7 +298,7 @@ export const HarmonyAI = {
         chordTypeId: '7',
         explanation: 'Insira este acorde antes para preparar a chegada com forte atração harmônica.',
       });
-    } else {
+    } else if (ct.quality === 'Meio-Diminuto') {
       const minorSub = Theory.mod12(rPc + 3);
       subs.push({
         type: 'Menor com 6ª (Inversão)',
@@ -233,6 +306,71 @@ export const HarmonyAI = {
         rootPc: minorSub,
         chordTypeId: 'm6',
         explanation: 'Meio-diminuto e menor com 6ª a uma terça menor acima possuem exatamente as mesmas 4 notas!',
+      });
+    } else if (ct.quality === 'Diminuto') {
+      const symPc = Theory.mod12(rPc + 3);
+      subs.push({
+        type: 'Inversão Simétrica (+3 semitons)',
+        chord: `${Theory.pcToNote(symPc, useFlats)}dim7`,
+        rootPc: symPc,
+        chordTypeId: 'dim7',
+        explanation: 'O acorde diminuto 7 é simétrico: deslocar 3 semitons gera exatamente as mesmas 4 notas.',
+      });
+      const domBase = Theory.mod12(rPc + 8);
+      subs.push({
+        type: 'Dominante 7b9 Equivalente',
+        chord: `${Theory.pcToNote(domBase, useFlats)}7b9`,
+        rootPc: domBase,
+        chordTypeId: '7b9',
+        explanation: 'Um dim7 sobre a 3ª maior de um dominante corresponde exatamente ao acorde 7b9 sem fundamental.',
+      });
+    } else if (ct.quality === 'Aumentado') {
+      const symAug = Theory.mod12(rPc + 4);
+      subs.push({
+        type: 'Inversão Simétrica (+4 semitons)',
+        chord: `${Theory.pcToNote(symAug, useFlats)}aug`,
+        rootPc: symAug,
+        chordTypeId: 'aug',
+        explanation: 'A tríade aumentada divide a oitava em 3 terças maiores iguais — mesmas notas a cada 4 semitons.',
+      });
+      subs.push({
+        type: 'Dominante 7#5',
+        chord: `${Theory.pcToNote(rPc, useFlats)}7#5`,
+        rootPc: rPc,
+        chordTypeId: '7#5',
+        explanation: 'Adiciona a b7 criando atração dominante forte mantendo a 5ª aumentada.',
+      });
+    } else if (ct.quality === 'Suspenso') {
+      subs.push({
+        type: 'Dominante Suspenso (7sus4)',
+        chord: `${Theory.pcToNote(rPc, useFlats)}7sus4`,
+        rootPc: rPc,
+        chordTypeId: '7sus4',
+        explanation: 'Adiciona a b7 criando tensão modal moderna usada em Soul, Pop e Fusion.',
+      });
+      const fifthPc = Theory.mod12(rPc + 7);
+      subs.push({
+        type: 'Inversão Relativa (sus2 / sus4)',
+        chord: `${Theory.pcToNote(fifthPc, useFlats)}${ct.id === 'sus4' ? 'sus2' : 'sus4'}`,
+        rootPc: fifthPc,
+        chordTypeId: ct.id === 'sus4' ? 'sus2' : 'sus4',
+        explanation: 'Acordes sus4 e sus2 a uma 5ª/4ª de distância compartilham exatamente as mesmas 3 notas.',
+      });
+    } else {
+      // Power chord ('5' / Neutro)
+      subs.push({
+        type: 'Enriquecimento Menor (m7)',
+        chord: `${Theory.pcToNote(rPc, useFlats)}m7`,
+        rootPc: rPc,
+        chordTypeId: 'm7',
+        explanation: 'Como o Power Chord não tem terça, adicionar b3 e b7 abre o riff para texturas menores/rock.',
+      });
+      subs.push({
+        type: 'Enriquecimento Suspenso (sus2)',
+        chord: `${Theory.pcToNote(rPc, useFlats)}sus2`,
+        rootPc: rPc,
+        chordTypeId: 'sus2',
+        explanation: 'Adiciona a 9ª mantendo o caráter aberto sem definir modo maior ou menor.',
       });
     }
 
@@ -254,23 +392,23 @@ export const HarmonyAI = {
 
       if (!voicings.length) {
         selectedShapes.push(null);
+        if (i > 0) transitions.push(null);
         continue;
       }
 
       if (i === 0) {
-        // Pick highest-scoring ergonomic shape near frets 0..7
         const starter = voicings.find((v) => v.minFret <= 7) || voicings[0];
         selectedShapes.push(starter);
       } else {
         const prev = selectedShapes[i - 1];
         if (!prev) {
           selectedShapes.push(voicings[0]);
+          transitions.push(null);
           continue;
         }
         const prevMidis = prev.stringNotes.filter((n) => !n.muted).map((n) => n.midi);
         const prevAvgFret = (prev.minFret + prev.maxFret) / 2;
 
-        // Score each candidate by voice-leading smoothness + playability
         let best = voicings[0];
         let bestCost = Infinity;
 
@@ -278,7 +416,6 @@ export const HarmonyAI = {
           const candMidis = cand.stringNotes.filter((n) => !n.muted).map((n) => n.midi);
           const candAvgFret = (cand.minFret + cand.maxFret) / 2;
 
-          // Sum minimum pitch distance from each note in prev to cand
           let pitchDist = 0;
           for (const pm of prevMidis) {
             let minD = 99;
@@ -298,12 +435,9 @@ export const HarmonyAI = {
         }
         selectedShapes.push(best);
 
-        // Build detailed transition analysis
         const prevNotes = prev.stringNotes.filter((n) => !n.muted);
         const nextNotes = best.stringNotes.filter((n) => !n.muted);
         const commonNotes = [];
-        const movements = [];
-
         const prevPcs = new Set(prevNotes.map((n) => n.pc));
         const nextPcs = new Set(nextNotes.map((n) => n.pc));
         const useFlats = Theory.useFlatsForRoot(keyPc);
@@ -312,24 +446,11 @@ export const HarmonyAI = {
           if (nextPcs.has(pc)) commonNotes.push(Theory.pcToNote(pc, useFlats));
         });
 
-        // Pair top 4 voices
-        const topPrev = prevNotes.slice(-4);
-        const topNext = nextNotes.slice(-4);
-        const count = Math.min(topPrev.length, topNext.length);
-        let totalSemitones = 0;
-
-        for (let v = 0; v < count; v++) {
-          const delta = topNext[v].midi - topPrev[v].midi;
-          totalSemitones += Math.abs(delta);
-          movements.push({
-            from: topPrev[v].note,
-            to: topNext[v].note,
-            delta,
-            type: delta === 0 ? 'Nota Comum' : Math.abs(delta) <= 2 ? 'Grau Conjunto' : 'Salto',
-          });
-        }
+        const { movements, totalSemitones } = pairVoicesTopDown(prevNotes, nextNotes);
 
         transitions.push({
+          fromIndex: i - 1,
+          toIndex: i,
           fromChord: prev.symbol,
           toChord: best.symbol,
           commonNotes,
@@ -363,24 +484,11 @@ export const HarmonyAI = {
         if (nextPcs.has(pc)) commonNotes.push(Theory.pcToNote(pc, useFlats));
       });
 
-      const topPrev = prevNotes.slice(-4);
-      const topNext = nextNotes.slice(-4);
-      const count = Math.min(topPrev.length, topNext.length);
-      const movements = [];
-      let totalSemitones = 0;
-
-      for (let v = 0; v < count; v++) {
-        const delta = topNext[v].midi - topPrev[v].midi;
-        totalSemitones += Math.abs(delta);
-        movements.push({
-          from: topPrev[v].note,
-          to: topNext[v].note,
-          delta,
-          type: delta === 0 ? 'Nota Comum' : Math.abs(delta) <= 2 ? 'Grau Conjunto' : 'Salto',
-        });
-      }
+      const { movements, totalSemitones } = pairVoicesTopDown(prevNotes, nextNotes);
 
       transitions.push({
+        fromIndex: i - 1,
+        toIndex: i,
         fromChord: prev.symbol,
         toChord: next.symbol,
         commonNotes,

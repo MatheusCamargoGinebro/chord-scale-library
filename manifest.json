@@ -1,18 +1,38 @@
 {
+  "id": "./",
   "name": "Chord & Scale Library",
   "short_name": "ChordScaleLib",
   "description": "Biblioteca avançada de acordes, escalas, modos, arpejos, progressões e composição para violão e guitarra.",
   "start_url": "./index.html",
+  "scope": "./",
   "display": "standalone",
   "background_color": "#090d16",
-  "theme_color": "#f59e0b",
+  "theme_color": "#090d16",
   "orientation": "any",
   "icons": [
+    {
+      "src": "./icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./icons/icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    },
     {
       "src": "./icons/icon.svg",
       "sizes": "any",
       "type": "image/svg+xml",
-      "purpose": "any maskable"
+      "purpose": "any"
     }
   ]
 }

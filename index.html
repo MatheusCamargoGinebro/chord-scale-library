@@ -8,18 +8,21 @@
   <title>Chord &amp; Scale Library — Estúdio de Violão &amp; Guitarra</title>
 
   <link rel="icon" type="image/svg+xml" href="./icons/icon.svg">
+  <link rel="apple-touch-icon" href="./icons/icon-192.png">
   <link rel="manifest" href="./manifest.json">
 
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet">
 
-  <link rel="stylesheet" href="./css/variables.css?v=18">
-  <link rel="stylesheet" href="./css/layout.css?v=18">
-  <link rel="stylesheet" href="./css/components.css?v=18">
-  <link rel="stylesheet" href="./css/modules.css?v=18">
+  <link rel="stylesheet" href="./css/variables.css?v=21">
+  <link rel="stylesheet" href="./css/layout.css?v=21">
+  <link rel="stylesheet" href="./css/components.css?v=21">
+  <link rel="stylesheet" href="./css/modules.css?v=21">
 </head>
 <body>
+  <a href="#module-stage" class="skip-link">Pular para o conteúdo principal</a>
+
   <div class="app-shell">
     <!-- Mobile Sidebar Backdrop -->
     <div id="sidebar-backdrop" class="sidebar-backdrop" aria-hidden="true"></div>
@@ -34,54 +37,54 @@
         </div>
       </div>
 
-      <nav class="sidebar-nav" id="sidebar-nav-list">
+      <nav class="sidebar-nav" id="sidebar-nav-list" aria-label="Módulos principais">
         <span class="nav-group-label">Explorar</span>
-        <button class="nav-item active" data-nav="chords" data-icon="guitar">
-          <span class="nav-ico"></span>
+        <button type="button" class="nav-item active" data-nav="chords" data-icon="guitar" aria-current="page">
+          <span class="nav-ico" aria-hidden="true"></span>
           <span>Acordes</span>
         </button>
-        <button class="nav-item" data-nav="scales" data-icon="scales">
-          <span class="nav-ico"></span>
+        <button type="button" class="nav-item" data-nav="scales" data-icon="scales">
+          <span class="nav-ico" aria-hidden="true"></span>
           <span>Escalas</span>
         </button>
-        <button class="nav-item" data-nav="fretboard" data-icon="fretboard">
-          <span class="nav-ico"></span>
+        <button type="button" class="nav-item" data-nav="fretboard" data-icon="fretboard">
+          <span class="nav-ico" aria-hidden="true"></span>
           <span>Braço 24 Casas</span>
         </button>
-        <button class="nav-item" data-nav="arpeggios" data-icon="arpeggios">
-          <span class="nav-ico"></span>
+        <button type="button" class="nav-item" data-nav="arpeggios" data-icon="arpeggios">
+          <span class="nav-ico" aria-hidden="true"></span>
           <span>Arpejos</span>
         </button>
 
         <span class="nav-group-label">Teoria &amp; Harmonia</span>
-        <button class="nav-item" data-nav="progressions" data-icon="progressions">
-          <span class="nav-ico"></span>
+        <button type="button" class="nav-item" data-nav="progressions" data-icon="progressions">
+          <span class="nav-ico" aria-hidden="true"></span>
           <span>Progressões &amp; IA</span>
         </button>
-        <button class="nav-item" data-nav="modes" data-icon="modes">
-          <span class="nav-ico"></span>
+        <button type="button" class="nav-item" data-nav="modes" data-icon="modes">
+          <span class="nav-ico" aria-hidden="true"></span>
           <span>Modos Gregos</span>
         </button>
-        <button class="nav-item" data-nav="comparator" data-icon="compare">
-          <span class="nav-ico"></span>
+        <button type="button" class="nav-item" data-nav="comparator" data-icon="compare">
+          <span class="nav-ico" aria-hidden="true"></span>
           <span>Comparador</span>
         </button>
 
         <span class="nav-group-label">Prática &amp; Estúdio</span>
-        <button class="nav-item" data-nav="jam" data-icon="radio">
-          <span class="nav-ico"></span>
+        <button type="button" class="nav-item" data-nav="jam" data-icon="radio">
+          <span class="nav-ico" aria-hidden="true"></span>
           <span>Jam Mode</span>
         </button>
-        <button class="nav-item" data-nav="composer" data-icon="composer">
-          <span class="nav-ico"></span>
+        <button type="button" class="nav-item" data-nav="composer" data-icon="composer">
+          <span class="nav-ico" aria-hidden="true"></span>
           <span>Compositor</span>
         </button>
-        <button class="nav-item" data-nav="trainer" data-icon="trainer">
-          <span class="nav-ico"></span>
+        <button type="button" class="nav-item" data-nav="trainer" data-icon="trainer">
+          <span class="nav-ico" aria-hidden="true"></span>
           <span>Treinador Quiz</span>
         </button>
-        <button class="nav-item" data-nav="favorites" data-icon="favorites">
-          <span class="nav-ico"></span>
+        <button type="button" class="nav-item" data-nav="favorites" data-icon="favorites">
+          <span class="nav-ico" aria-hidden="true"></span>
           <span>Favoritos</span>
         </button>
       </nav>
@@ -90,7 +93,7 @@
         <div class="sidebar-tip">
           Pressione <kbd class="kbd-chip">Ctrl+K</kbd> para buscar qualquer acorde, escala ou progressão instantaneamente.
         </div>
-        <button id="btn-pwa-install" class="btn btn-primary btn-sm sidebar-install-btn" hidden></button>
+        <button type="button" id="btn-pwa-install" class="btn btn-primary btn-sm sidebar-install-btn" hidden></button>
       </div>
     </aside>
 
@@ -99,8 +102,8 @@
       <!-- Clean Top Control Bar -->
       <header class="topbar">
         <div class="topbar-left">
-          <button id="btn-mobile-menu" class="btn btn-ghost btn-icon mobile-only" aria-label="Abrir menu"></button>
-          <button id="btn-global-search" class="btn btn-ghost btn-sm search-trigger-btn" title="Busca Global (Ctrl+K)"></button>
+          <button type="button" id="btn-mobile-menu" class="btn btn-ghost btn-icon mobile-only" aria-label="Abrir menu" aria-expanded="false" aria-controls="app-sidebar"></button>
+          <button type="button" id="btn-global-search" class="btn btn-ghost btn-sm search-trigger-btn" title="Busca Global (Ctrl+K)" aria-label="Abrir busca global (Ctrl+K)"></button>
           <div class="topbar-control">
             <label for="global-tuning" class="topbar-label">Afinação</label>
             <select id="global-tuning" class="select-control select-sm" aria-label="Selecionar afinação"></select>
@@ -113,17 +116,17 @@
         </div>
 
         <div class="topbar-right">
-          <button id="btn-tuner-open" class="btn btn-ghost btn-sm" title="Afinador Cromático"></button>
-          <button id="btn-studio-toggle" class="btn btn-secondary btn-sm"></button>
-          <button id="btn-lefthanded" class="btn btn-ghost btn-icon" title="Alternar Modo Canhoto (espelhar braço e diagramas)" aria-label="Modo Canhoto"></button>
-          <button id="btn-mute" class="btn btn-ghost btn-icon" title="Silenciar ou ativar áudio" aria-label="Silenciar áudio"></button>
-          <button id="btn-share-link" class="btn btn-ghost btn-icon" title="Compartilhar link" aria-label="Compartilhar link"></button>
-          <button id="btn-theme-toggle" class="btn btn-ghost btn-icon" title="Alternar tema claro/escuro" aria-label="Alternar tema"></button>
+          <button type="button" id="btn-tuner-open" class="btn btn-ghost btn-sm" title="Afinador Cromático"></button>
+          <button type="button" id="btn-studio-toggle" class="btn btn-secondary btn-sm" aria-expanded="false" aria-controls="studio-dock"></button>
+          <button type="button" id="btn-lefthanded" class="btn btn-ghost btn-icon" title="Alternar Modo Canhoto (espelhar braço e diagramas)" aria-label="Modo Canhoto" aria-pressed="false"></button>
+          <button type="button" id="btn-mute" class="btn btn-ghost btn-icon" title="Silenciar ou ativar áudio" aria-label="Silenciar áudio" aria-pressed="false"></button>
+          <button type="button" id="btn-share-link" class="btn btn-ghost btn-icon" title="Compartilhar link" aria-label="Compartilhar link"></button>
+          <button type="button" id="btn-theme-toggle" class="btn btn-ghost btn-icon" title="Alternar tema claro/escuro" aria-label="Alternar tema"></button>
         </div>
       </header>
 
       <!-- Active Module Stage -->
-      <main id="module-stage" class="module-stage" aria-live="polite">
+      <main id="module-stage" class="module-stage" tabindex="-1">
         <div class="card empty-state">
           <h3>Carregando biblioteca musical...</h3>
         </div>
@@ -133,16 +136,16 @@
 
   <!-- Mobile Fixed Bottom Navigation Bar -->
   <nav id="mobile-bottom-nav" class="mobile-bottom-nav" aria-label="Atalhos rápidos">
-    <button class="mbn-item active" data-nav="chords" data-icon="guitar"><span class="mbn-ico"></span><span>Acordes</span></button>
-    <button class="mbn-item" data-nav="scales" data-icon="scales"><span class="mbn-ico"></span><span>Escalas</span></button>
-    <button class="mbn-item" data-nav="fretboard" data-icon="fretboard"><span class="mbn-ico"></span><span>Braço</span></button>
-    <button class="mbn-item" data-nav="progressions" data-icon="progressions"><span class="mbn-ico"></span><span>Progr.</span></button>
-    <button class="mbn-item" data-nav="composer" data-icon="composer"><span class="mbn-ico"></span><span>Compor</span></button>
-    <button id="mbn-more-btn" class="mbn-item" data-icon="menu"><span class="mbn-ico"></span><span>Mais</span></button>
+    <button type="button" class="mbn-item active" data-nav="chords" data-icon="guitar" aria-current="page"><span class="mbn-ico" aria-hidden="true"></span><span>Acordes</span></button>
+    <button type="button" class="mbn-item" data-nav="scales" data-icon="scales"><span class="mbn-ico" aria-hidden="true"></span><span>Escalas</span></button>
+    <button type="button" class="mbn-item" data-nav="fretboard" data-icon="fretboard"><span class="mbn-ico" aria-hidden="true"></span><span>Braço</span></button>
+    <button type="button" class="mbn-item" data-nav="progressions" data-icon="progressions"><span class="mbn-ico" aria-hidden="true"></span><span>Progr.</span></button>
+    <button type="button" class="mbn-item" data-nav="composer" data-icon="composer"><span class="mbn-ico" aria-hidden="true"></span><span>Compor</span></button>
+    <button type="button" id="mbn-more-btn" class="mbn-item" data-icon="menu" aria-expanded="false" aria-controls="app-sidebar"><span class="mbn-ico" aria-hidden="true"></span><span>Mais</span></button>
   </nav>
 
   <!-- Collapsible Studio Rhythm Dock (Metronome + 16-Step Drum Machine) -->
-  <aside id="studio-dock" class="studio-dock" aria-label="Metrônomo e Bateria Eletrônica">
+  <aside id="studio-dock" class="studio-dock" aria-label="Metrônomo e Bateria Eletrônica" aria-hidden="true" inert>
     <div class="studio-dock-inner">
       <div class="studio-head">
         <div class="studio-head-left">
@@ -155,18 +158,18 @@
           </div>
         </div>
         <div class="studio-controls">
-          <button id="studio-metro-btn" class="btn btn-ghost btn-sm"></button>
+          <button type="button" id="studio-metro-btn" class="btn btn-ghost btn-sm" aria-pressed="false"></button>
           <select id="studio-metro-rhythm" class="select-control select-xs" aria-label="Ritmo do metrônomo" title="Ritmo / Compasso do Metrônomo"></select>
-          <button id="studio-drum-btn" class="btn btn-ghost btn-sm"></button>
-          <button id="studio-stop-btn" class="btn btn-ghost btn-sm"></button>
+          <button type="button" id="studio-drum-btn" class="btn btn-ghost btn-sm" aria-pressed="false"></button>
+          <button type="button" id="studio-stop-btn" class="btn btn-ghost btn-sm"></button>
           <div class="bpm-box">
             <input type="range" id="studio-bpm-range" min="40" max="220" value="104" aria-label="BPM">
             <span id="studio-bpm-val" class="mono-text">104 BPM</span>
           </div>
-          <button id="studio-tap-btn" class="btn btn-secondary btn-xs">Tap Tempo</button>
-          <button id="studio-humanize-btn" class="btn btn-ghost btn-xs" title="Micro-variações orgânicas de BPM para soar humano"></button>
+          <button type="button" id="studio-tap-btn" class="btn btn-secondary btn-xs">Tap Tempo</button>
+          <button type="button" id="studio-humanize-btn" class="btn btn-ghost btn-xs" aria-pressed="false" title="Micro-variações orgânicas de BPM para soar humano"></button>
           <select id="studio-drum-preset" class="select-control select-xs" aria-label="Ritmo da bateria" title="Ritmo da Bateria"></select>
-          <button id="btn-close-studio" class="btn btn-ghost btn-icon-sm" aria-label="Fechar painel"></button>
+          <button type="button" id="btn-close-studio" class="btn btn-ghost btn-icon-sm" aria-label="Fechar painel"></button>
         </div>
       </div>
       <div id="drum-sequencer-grid" class="drum-sequencer-grid"></div>
@@ -174,8 +177,8 @@
   </aside>
 
   <!-- Toast Notification Host -->
-  <div id="toast-host" class="toast-host" aria-live="polite"></div>
+  <div id="toast-host" class="toast-host" role="status" aria-live="polite" aria-atomic="false"></div>
 
-  <script type="module" src="./js/app.js?v=18"></script>
+  <script type="module" src="./js/app.js?v=21"></script>
 </body>
 </html>

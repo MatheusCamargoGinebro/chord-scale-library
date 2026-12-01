@@ -249,7 +249,7 @@
       "category": "Extensões",
       "quality": "Dominante",
       "intervals": [0, 7, 10, 2, 5],
-      "required": [0, 10, 5],
+      "required": [0, 10, 2, 5],
       "formula": "1 - (3) - 5 - b7 - 9 - 11",
       "description": "Dominante com atmosfera aberta e suspensa (normalmente omite a 3ª)."
     },
@@ -259,9 +259,9 @@
       "name": "Menor com 11ª",
       "category": "Extensões",
       "quality": "Menor",
-      "intervals": [0, 3, 7, 10, 5],
+      "intervals": [0, 3, 7, 10, 2, 5],
       "required": [0, 3, 10, 5],
-      "formula": "1 - b3 - 5 - b7 - 11",
+      "formula": "1 - b3 - 5 - b7 - (9) - 11",
       "description": "Acorde menor aberto e quartal, assinatura do Jazz modal e Neo-Soul."
     },
     {
@@ -270,7 +270,7 @@
       "name": "Dominante 13",
       "category": "Extensões",
       "quality": "Dominante",
-      "intervals": [0, 4, 10, 9],
+      "intervals": [0, 4, 7, 10, 2, 9],
       "required": [0, 4, 10, 9],
       "formula": "1 - 3 - (5) - b7 - (9) - 13",
       "description": "Dominante rico e elegante muito usado em Jazz, Blues e Samba."
@@ -303,7 +303,7 @@
       "name": "Dominante 7 b9",
       "category": "Alterados",
       "quality": "Alterado",
-      "intervals": [0, 4, 10, 1],
+      "intervals": [0, 4, 7, 10, 1],
       "required": [0, 4, 10, 1],
       "formula": "1 - 3 - (5) - b7 - b9",
       "description": "Tensão clássica para resolver em acordes menores (escala diminuta/alterada)."
@@ -314,7 +314,7 @@
       "name": "Dominante 7 #9 (Hendrix)",
       "category": "Alterados",
       "quality": "Alterado",
-      "intervals": [0, 4, 10, 3],
+      "intervals": [0, 4, 7, 10, 3],
       "required": [0, 4, 10, 3],
       "formula": "1 - 3 - (5) - b7 - #9",
       "description": "O famoso 'Hendrix Chord' — agressivo, bluesy e cheio de atitude."
@@ -325,7 +325,7 @@
       "name": "Maior 7 #11 (Lídio)",
       "category": "Alterados",
       "quality": "Maior",
-      "intervals": [0, 4, 11, 6],
+      "intervals": [0, 4, 7, 11, 6],
       "required": [0, 4, 11, 6],
       "formula": "1 - 3 - (5) - 7 - #11",
       "description": "Acorde lídio etéreo e sonhador, muito usado em Fusion e trilhas."
@@ -342,7 +342,7 @@
     "min": [
       { "caged": "C", "rootString": 1, "offsets": [-1, 3, 1, 0, 1, -1], "baseRootFret": 3, "label": "CAGED Cm Shape" },
       { "caged": "A", "rootString": 1, "offsets": [-1, 0, 2, 2, 1, 0], "baseRootFret": 0, "label": "CAGED Am Shape" },
-      { "caged": "G", "rootString": 0, "offsets": [3, 1, 0, 0, 3, 3], "baseRootFret": 3, "label": "CAGED Gm Shape" },
+      { "caged": "G", "rootString": 0, "offsets": [3, 1, 0, 0, -1, 3], "baseRootFret": 3, "label": "CAGED Gm Shape" },
       { "caged": "E", "rootString": 0, "offsets": [0, 2, 2, 0, 0, 0], "baseRootFret": 0, "label": "CAGED Em Shape" },
       { "caged": "D", "rootString": 2, "offsets": [-1, -1, 0, 2, 3, 1], "baseRootFret": 0, "label": "CAGED Dm Shape" }
     ],

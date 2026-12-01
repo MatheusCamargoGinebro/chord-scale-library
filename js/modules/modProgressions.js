@@ -11,6 +11,7 @@ import { Theory } from '../core/theory.js';
 import { ChordEngine } from '../core/chordEngine.js';
 import { HarmonyAI } from '../core/harmonyAI.js';
 import { Storage } from '../core/storage.js';
+import { escapeHtml, safePc, sanitizeFilename, attachModalAccessibility } from '../core/sanitize.js';
 import { AudioEngine, getPresetSteps } from '../audio/audioEngine.js';
 import { RhythmEngine } from '../audio/rhythmEngine.js';
 import { renderVerticalChordSVG } from '../ui/chordDiagram.js';
@@ -22,8 +23,11 @@ import { renderChordCadenceEditorHTML, renderStrumStripHTML, renderStageCadenceB
 
 export const ModProgressions = {
   id: 'progressions',
+  _lastContainer: null,
+  _stageA11yCleanup: null,
   state: {
     keyPc: 0,
+    keyQuality: 'maj', // 'maj' | 'min'
     genre: 'Todos',
     selectedProgId: 'jazz_251',
     analysisTab: 'voice_leading',
@@ -42,14 +46,13 @@ export const ModProgressions = {
   },
 
   applyExternal(opts = {}) {
-    AudioEngine.stopSequence();
-    this.state.isPlaying = false;
-    this.state.activeChordIdx = -1;
+    this.stopPlayback(this._lastContainer);
     if (opts.keyPc !== undefined) {
-      this.state.keyPc = Theory.mod12(opts.keyPc);
+      this.state.keyPc = safePc(opts.keyPc, this.state.keyPc);
+      this.state.keyQuality = opts.keyQuality === 'min' ? 'min' : 'maj';
       this.state.customShapeIndices = {};
     }
-    if (opts.selectedProgId) {
+    if (opts.selectedProgId && Theory.getProgressions().some((pr) => pr.id === opts.selectedProgId)) {
       this.state.selectedProgId = opts.selectedProgId;
       this.state.genre = 'Todos';
       this.state.customShapeIndices = {};
@@ -63,9 +66,27 @@ export const ModProgressions = {
   },
 
   applyShareParams(p) {
-    if (p.k !== undefined) this.state.keyPc = Theory.mod12(Number(p.k));
-    if (p.p) this.state.selectedProgId = p.p;
+    if (p.k !== undefined) {
+      this.state.keyPc = safePc(p.k, this.state.keyPc);
+      this.state.keyQuality = 'maj';
+    }
+    if (p.p && Theory.getProgressions().some((pr) => pr.id === p.p)) {
+      this.state.selectedProgId = p.p;
+      this.state.genre = 'Todos';
+    }
     this.state.customShapeIndices = {};
+    this.state.momentaryChordSteps = {};
+    this.state.editingCadenceIdx = -1;
+  },
+
+  unmount() {
+    this.stopPlayback(this._lastContainer);
+    if (this._stageA11yCleanup) {
+      this._stageA11yCleanup();
+      this._stageA11yCleanup = null;
+    }
+    this.state.stageMode = false;
+    this._lastContainer = null;
   },
 
   getEffectiveBpm() {
@@ -78,6 +99,18 @@ export const ModProgressions = {
 
   getStepsForChord(idx) {
     return this.state.momentaryChordSteps[idx] || getPresetSteps(this.getEffectiveCadenceId());
+  },
+
+  inferScaleIdForProg(prog) {
+    const first = prog?.chords?.[0];
+    if (!first) return this.state.keyQuality === 'min' ? 'natural_minor' : 'major';
+    const roman = String(first.roman || '');
+    if (this.state.keyQuality === 'min') return 'natural_minor';
+    if (prog.id === 'funk_dorian' || prog.id?.includes('dorian')) return 'dorian';
+    if (prog.id?.includes('phrygian')) return 'phrygian';
+    if (first.degree === 0 && /^(m(?!aj)|min)/i.test(first.type || '')) return 'natural_minor';
+    if (roman === 'i' || roman === 'i7' || roman === 'i9') return 'natural_minor';
+    return 'major';
   },
 
   resolveProgressionShapes(prog, tuning) {
@@ -105,6 +138,19 @@ export const ModProgressions = {
 
     const transitions = HarmonyAI.analyzeTransitions(resolvedShapes, this.state.keyPc);
     return { shapes: resolvedShapes, indices: resolvedIndices, pools: allVoicingsPerChord, transitions };
+  },
+
+  clearPlaybackHighlights(container) {
+    if (!container) return;
+    container.querySelectorAll('.prog-chord-card, .stage-chord-card').forEach((el) => el.classList.remove('playing'));
+    container.querySelectorAll('.mini-strum-cell.is-now').forEach((c) => c.classList.remove('is-now'));
+    container.querySelectorAll('.beat-dot.on').forEach((d) => d.classList.remove('on'));
+    container.querySelectorAll('.strum-edit-btn.is-now').forEach((b) => b.classList.remove('is-now'));
+    highlightStrumStep(container, 'prog-pb', -1);
+    const b = container.querySelector('#prog-play');
+    if (b) b.innerHTML = `${icon('play', 14)}<span>Tocar</span>`;
+    const sb = container.querySelector('#stage-prog-play');
+    if (sb) sb.innerHTML = `${icon('play', 14)}<span>Tocar</span>`;
   },
 
   startPlayback(container, prog, shapes) {
@@ -141,7 +187,6 @@ export const ModProgressions = {
             el.classList.add('playing');
           }
         });
-        // Update live strum visualizer to show the currently playing chord's cadence steps
         const strip = container.querySelector('#prog-pb-strum-strip');
         if (strip) {
           const steps = this.getStepsForChord(idx);
@@ -157,7 +202,6 @@ export const ModProgressions = {
         const sweepMs = `${Math.max(85, Math.round(eighthMs))}ms`;
         highlightStrumStep(container, 'prog-pb', stepIdx);
         container.querySelectorAll('.beat-dot').forEach((d, bi) => d.classList.toggle('on', bi === (beatIdx % 4)));
-        // Live-highlight exact cadence step under the playing chord in Stage Mode with L->R sweep!
         container.querySelectorAll('.stage-cadence-box').forEach((box) => {
           const isTarget = box.dataset.stageCadKey === String(chordIdx);
           box.querySelectorAll('.mini-strum-cell').forEach((cell) => {
@@ -173,6 +217,8 @@ export const ModProgressions = {
           container.querySelectorAll('.strum-edit-btn').forEach((b) => {
             b.classList.toggle('is-now', Number(b.dataset.ceStep) === stepIdx);
           });
+        } else {
+          container.querySelectorAll('.strum-edit-btn.is-now').forEach((b) => b.classList.remove('is-now'));
         }
       },
       onEnd: () => {
@@ -180,12 +226,7 @@ export const ModProgressions = {
         this.state.activeChordIdx = -1;
         this.state.activeBeat = -1;
         this.state.activeStep = -1;
-        container.querySelectorAll('.prog-chord-card, .stage-chord-card').forEach((el) => el.classList.remove('playing'));
-        highlightStrumStep(container, 'prog-pb', -1);
-        const b = container.querySelector('#prog-play');
-        if (b) b.innerHTML = `${icon('play', 14)}<span>Tocar</span>`;
-        const sb = container.querySelector('#stage-prog-play');
-        if (sb) sb.innerHTML = `${icon('play', 14)}<span>Tocar</span>`;
+        this.clearPlaybackHighlights(container);
       },
     });
   },
@@ -196,15 +237,7 @@ export const ModProgressions = {
     this.state.activeChordIdx = -1;
     this.state.activeBeat = -1;
     this.state.activeStep = -1;
-    if (container) {
-      container.querySelectorAll('.prog-chord-card, .stage-chord-card').forEach((el) => el.classList.remove('playing'));
-      container.querySelectorAll('.mini-strum-cell').forEach((c) => c.classList.remove('is-now'));
-      highlightStrumStep(container, 'prog-pb', -1);
-      const b = container.querySelector('#prog-play');
-      if (b) b.innerHTML = `${icon('play', 14)}<span>Tocar</span>`;
-      const sb = container.querySelector('#stage-prog-play');
-      if (sb) sb.innerHTML = `${icon('play', 14)}<span>Tocar</span>`;
-    }
+    this.clearPlaybackHighlights(container || this._lastContainer);
   },
 
   /**
@@ -225,6 +258,12 @@ export const ModProgressions = {
   },
 
   render(container, app) {
+    this._lastContainer = container;
+    if (this._stageA11yCleanup) {
+      this._stageA11yCleanup();
+      this._stageA11yCleanup = null;
+    }
+
     const tuning = Theory.getTuning();
     const genres = ['Todos', ...Theory.getGenres()];
     const allProgs = Theory.getProgressions();
@@ -238,22 +277,27 @@ export const ModProgressions = {
       || allProgs[0];
     this.state.selectedProgId = prog.id;
 
-    const useFlats = Theory.useFlatsForRoot(this.state.keyPc);
+    const useFlats = Theory.useFlatsForRoot(this.state.keyPc, this.state.keyQuality === 'min' ? 'min' : 'maj');
     const keyName = Theory.pcToNote(this.state.keyPc, useFlats);
+    const keyBadgeLabel = `${keyName}${this.state.keyQuality === 'min' ? 'm' : ''}`;
     const hasCustomShapes = Object.keys(this.state.customShapeIndices).length > 0;
     const hasCustomCadences = Object.keys(this.state.momentaryChordSteps).length > 0;
 
     const { shapes, indices, pools, transitions } = this.resolveProgressionShapes(prog, tuning);
 
-    const aiArps = HarmonyAI.suggestArpeggiosForProgression(this.state.keyPc, prog.chords);
-    const firstChord = prog.chords[0];
-    const firstRoot = Theory.mod12(this.state.keyPc + firstChord.degree);
-    const aiScales = HarmonyAI.suggestScalesForChord(firstRoot, firstChord.type);
-    const aiSubs = HarmonyAI.suggestSubstitutions(
-      Theory.mod12(this.state.keyPc + (prog.chords[1]?.degree ?? 7)),
-      prog.chords[1]?.type || '7',
-      this.state.keyPc
-    );
+    const hasChords = Array.isArray(prog.chords) && prog.chords.length > 0;
+    const aiArps = hasChords ? HarmonyAI.suggestArpeggiosForProgression(this.state.keyPc, prog.chords) : [];
+    const firstChord = hasChords ? prog.chords[0] : null;
+    const firstRoot = firstChord ? Theory.mod12(this.state.keyPc + firstChord.degree) : this.state.keyPc;
+    const firstChordName = firstChord ? Theory.getChordDisplayName(firstRoot, firstChord.type) : keyName;
+    const aiScales = firstChord ? HarmonyAI.suggestScalesForChord(firstRoot, firstChord.type) : [];
+
+    const secondChord = hasChords ? (prog.chords[1] || prog.chords[0]) : null;
+    const secondRoot = secondChord ? Theory.mod12(this.state.keyPc + secondChord.degree) : this.state.keyPc;
+    const secondChordName = secondChord ? Theory.getChordDisplayName(secondRoot, secondChord.type) : keyName;
+    const aiSubs = secondChord
+      ? HarmonyAI.suggestSubstitutions(secondRoot, secondChord.type, this.state.keyPc)
+      : [];
 
     const favId = `prog_${this.state.keyPc}_${prog.id}`;
     const isFav = Storage.isFavorite('progressions', favId);
@@ -271,12 +315,12 @@ export const ModProgressions = {
           <p class="module-subtitle">Personalize o shape e a batida de cada acorde individualmente, ou ative o Modo Palco para tocar junto.</p>
         </div>
         <div class="action-bar stable-actions">
-          <button id="prog-play" class="btn btn-primary btn-play-toggle">${icon(this.state.isPlaying ? 'stop' : 'play', 14)}<span>${this.state.isPlaying ? 'Parar' : 'Tocar'}</span></button>
-          <button id="prog-loop" class="btn ${this.state.loopPlay ? 'btn-gold-active' : 'btn-ghost'} btn-sm">${icon('repeat', 14)} Loop</button>
-          <button id="prog-stage-btn" class="btn btn-ghost btn-sm" title="Tela cheia para estudo e ensaio">${icon('maximize', 14)} Modo Palco</button>
-          <button id="prog-fav" class="btn ${isFav ? 'btn-gold-active' : 'btn-ghost'} btn-icon" title="Favoritar progressão">${icon(isFav ? 'starFilled' : 'favorites', 15)}</button>
-          <button id="prog-to-composer" class="btn btn-secondary btn-sm">${icon('plus', 14)} Compositor</button>
-          <button id="prog-pdf" class="btn btn-ghost btn-sm">${icon('fileText', 14)} PDF</button>
+          <button type="button" id="prog-play" class="btn btn-primary btn-play-toggle">${icon(this.state.isPlaying ? 'stop' : 'play', 14)}<span>${this.state.isPlaying ? 'Parar' : 'Tocar'}</span></button>
+          <button type="button" id="prog-loop" class="btn ${this.state.loopPlay ? 'btn-gold-active' : 'btn-ghost'} btn-sm" aria-pressed="${this.state.loopPlay}">${icon('repeat', 14)} Loop</button>
+          <button type="button" id="prog-stage-btn" class="btn btn-ghost btn-sm" title="Tela cheia para estudo e ensaio">${icon('maximize', 14)} Modo Palco</button>
+          <button type="button" id="prog-fav" class="btn ${isFav ? 'btn-gold-active' : 'btn-ghost'} btn-icon" aria-label="${isFav ? 'Remover progressão dos favoritos' : 'Favoritar progressão'}" title="Favoritar progressão">${icon(isFav ? 'starFilled' : 'favorites', 15)}</button>
+          <button type="button" id="prog-to-composer" class="btn btn-secondary btn-sm">${icon('plus', 14)} Compositor</button>
+          <button type="button" id="prog-pdf" class="btn btn-ghost btn-sm">${icon('fileText', 14)} PDF</button>
         </div>
       </div>
 
@@ -286,8 +330,8 @@ export const ModProgressions = {
           <div class="card-header-row" style="margin-bottom:6px;">
             <h3 class="section-title">Roda de Acordes</h3>
             <div class="action-bar">
-              <span class="badge badge-gold">Tom: ${keyName}</span>
-              <button id="cof-export-png" class="btn btn-ghost btn-icon-xs" title="Exportar Roda em PNG">${icon('image', 13)}</button>
+              <span class="badge badge-gold">Tom: ${escapeHtml(keyBadgeLabel)}</span>
+              <button type="button" id="cof-export-png" class="btn btn-ghost btn-icon-xs" aria-label="Exportar Roda de Acordes em PNG" title="Exportar Roda em PNG">${icon('image', 13)}</button>
             </div>
           </div>
           <p class="muted-text small" style="margin-bottom:8px;">Clique em qualquer tom (Maior ou Menor) para transpor e ouvir.</p>
@@ -296,19 +340,19 @@ export const ModProgressions = {
 
         <section class="card selector-card">
           <div class="selector-group" style="margin-bottom:12px;">
-            <label class="field-label">Tom da Progressão</label>
+            <span class="field-label">Tom da Progressão</span>
             <div class="pill-grid root-pills">
               ${Theory.getAllRoots().map((r) => `
-                <button class="pill-btn ${r.pc === this.state.keyPc ? 'active' : ''}" data-prog-key="${r.pc}">${r.short || r.label}</button>
+                <button type="button" class="pill-btn ${r.pc === this.state.keyPc ? 'active' : ''}" data-prog-key="${r.pc}">${r.short || r.label}</button>
               `).join('')}
             </div>
           </div>
 
           <div class="selector-group" style="margin-bottom:10px;">
-            <label class="field-label">Gênero Musical</label>
-            <div class="segmented-tabs compact">
+            <span class="field-label">Gênero Musical</span>
+            <div class="segmented-tabs compact" role="tablist" aria-label="Gênero musical">
               ${genres.map((g) => `
-                <button class="seg-tab ${this.state.genre === g ? 'active' : ''}" data-prog-genre="${g}">${g}</button>
+                <button type="button" class="seg-tab ${this.state.genre === g ? 'active' : ''}" role="tab" aria-selected="${this.state.genre === g}" data-prog-genre="${escapeHtml(g)}">${escapeHtml(g)}</button>
               `).join('')}
             </div>
           </div>
@@ -316,7 +360,7 @@ export const ModProgressions = {
           <div class="selector-group" style="margin-bottom:12px;">
             <label class="field-label" for="prog-select-dropdown">Progressão</label>
             <select id="prog-select-dropdown" class="select-control select-sm" style="width:100%;" aria-label="Selecionar progressão">
-              ${visibleProgs.map((p) => `<option value="${p.id}" ${p.id === prog.id ? 'selected' : ''}>[${p.genre}] ${p.name}</option>`).join('')}
+              ${visibleProgs.map((p) => `<option value="${escapeHtml(p.id)}" ${p.id === prog.id ? 'selected' : ''}>[${escapeHtml(p.genre)}] ${escapeHtml(p.name)}</option>`).join('')}
             </select>
           </div>
 
@@ -336,12 +380,12 @@ export const ModProgressions = {
       <section class="card">
         <div class="card-header-row">
           <div>
-            <h3 class="section-title">${prog.name} em ${keyName}</h3>
-            <p class="muted-text small">${prog.description}</p>
+            <h3 class="section-title">${escapeHtml(prog.name)} em ${escapeHtml(keyBadgeLabel)}</h3>
+            <p class="muted-text small">${escapeHtml(prog.description)}</p>
           </div>
           <div class="action-bar">
-            ${hasCustomCadences ? `<button id="prog-reset-cad" class="btn btn-ghost btn-xs">${icon('rotateCcw', 12)} Resetar Batidas</button>` : ''}
-            ${hasCustomShapes ? `<button id="prog-reset-vl" class="btn btn-ghost btn-xs">${icon('rotateCcw', 12)} Otimizar Voice Leading</button>` : `<span class="badge badge-success">Voice Leading Otimizado</span>`}
+            ${hasCustomCadences ? `<button type="button" id="prog-reset-cad" class="btn btn-ghost btn-xs">${icon('rotateCcw', 12)} Resetar Batidas</button>` : ''}
+            ${hasCustomShapes ? `<button type="button" id="prog-reset-vl" class="btn btn-ghost btn-xs">${icon('rotateCcw', 12)} Otimizar Voice Leading</button>` : `<span class="badge badge-success">Voice Leading Otimizado</span>`}
           </div>
         </div>
 
@@ -354,31 +398,29 @@ export const ModProgressions = {
             const curIdx = indices[idx];
             const hasCustomBeat = Boolean(this.state.momentaryChordSteps[idx]);
             const isEditing = editingIdx === idx;
+            const stLen = this.getStepsForChord(idx).length;
             return `
               <div class="prog-chord-card ${this.state.activeChordIdx === idx ? 'playing' : ''} ${isEditing ? 'editing-cadence' : ''}" data-pchord-idx="${idx}">
                 <div class="pchord-head">
-                  <span class="roman-badge">${ch.roman}</span>
-                  <strong>${cName}</strong>
-                  ${(() => {
-                    const stLen = this.getStepsForChord(idx).length;
-                    return stLen !== 8 ? `<span class="badge badge-gold" title="${stLen} batidas">${stLen / 2}t</span>` : '';
-                  })()}
-                  <button class="btn btn-ghost btn-icon-xs open-prog-chord" data-r="${cRoot}" data-ct="${ch.type}" title="Abrir na Biblioteca">${icon('arrowRight', 12)}</button>
+                  <span class="roman-badge">${escapeHtml(ch.roman)}</span>
+                  <strong>${escapeHtml(cName)}</strong>
+                  ${stLen !== 8 ? `<span class="badge badge-gold" title="${stLen} batidas">${stLen / 2}t</span>` : ''}
+                  <button type="button" class="btn btn-ghost btn-icon-xs open-prog-chord" data-r="${cRoot}" data-ct="${escapeHtml(ch.type)}" aria-label="Abrir ${escapeHtml(cName)} na Biblioteca" title="Abrir na Biblioteca">${icon('arrowRight', 12)}</button>
                 </div>
 
-                <div class="pchord-diagram-click" data-play-idx="${idx}" title="Clique para ouvir ${cName}">
+                <div class="pchord-diagram-click" data-play-idx="${idx}" tabindex="0" role="button" aria-label="Ouvir ${escapeHtml(cName)}" title="Clique para ouvir ${escapeHtml(cName)}">
                   ${shape ? renderVerticalChordSVG(shape, { compact: true }) : '<div class="muted-text small">Sem voicing</div>'}
                 </div>
 
                 ${pool.length > 1 ? `
                   <div class="shape-stepper">
-                    <button class="btn btn-ghost btn-icon-xs pchord-prev" data-idx="${idx}" aria-label="Shape anterior">${icon('chevronLeft', 13)}</button>
+                    <button type="button" class="btn btn-ghost btn-icon-xs pchord-prev" data-idx="${idx}" aria-label="Shape anterior">${icon('chevronLeft', 13)}</button>
                     <span class="stepper-text">Shape ${curIdx + 1}/${pool.length}</span>
-                    <button class="btn btn-ghost btn-icon-xs pchord-next" data-idx="${idx}" aria-label="Próximo shape">${icon('chevronRight', 13)}</button>
+                    <button type="button" class="btn btn-ghost btn-icon-xs pchord-next" data-idx="${idx}" aria-label="Próximo shape">${icon('chevronRight', 13)}</button>
                   </div>
                 ` : ''}
 
-                <div class="pchord-shape-label" title="${shape?.label || ''}">${shape ? shape.label : ''}</div>
+                <div class="pchord-shape-label" title="${escapeHtml(shape?.label || '')}">${escapeHtml(shape ? shape.label : '')}</div>
 
                 <button type="button" class="btn ${isEditing || hasCustomBeat ? 'btn-gold-active' : 'btn-ghost'} btn-xs pchord-edit-cadence" data-idx="${idx}" style="width:100%;margin-top:6px;">
                   ${icon('sliders', 12)} ${hasCustomBeat ? 'Batida Custom' : 'Editar Batida'}
@@ -406,9 +448,9 @@ export const ModProgressions = {
       <!-- Organized Analysis Card -->
       <section class="card">
         <div class="card-header-row">
-          <div class="segmented-tabs">
-            <button class="seg-tab ${this.state.analysisTab === 'voice_leading' ? 'active' : ''}" data-atab="voice_leading">${icon('link', 13)} Voice Leading</button>
-            <button class="seg-tab ${this.state.analysisTab === 'ai' ? 'active' : ''}" data-atab="ai">${icon('sparkles', 13)} IA Musical</button>
+          <div class="segmented-tabs" role="tablist" aria-label="Análise harmônica">
+            <button type="button" class="seg-tab ${this.state.analysisTab === 'voice_leading' ? 'active' : ''}" role="tab" aria-selected="${this.state.analysisTab === 'voice_leading'}" data-atab="voice_leading">${icon('link', 13)} Voice Leading</button>
+            <button type="button" class="seg-tab ${this.state.analysisTab === 'ai' ? 'active' : ''}" role="tab" aria-selected="${this.state.analysisTab === 'ai'}" data-atab="ai">${icon('sparkles', 13)} IA Musical</button>
           </div>
         </div>
 
@@ -417,16 +459,16 @@ export const ModProgressions = {
             ${transitions.map((tr) => `
               <div class="subcard vl-card">
                 <div class="vl-head">
-                  <strong>${tr.fromChord} → ${tr.toChord}</strong>
+                  <strong>${escapeHtml(tr.fromChord)} → ${escapeHtml(tr.toChord)}</strong>
                   <span class="badge ${tr.smoothness >= 75 ? 'badge-success' : 'badge-gold'}">Fluidez ${tr.smoothness}%</span>
                 </div>
                 <div class="small muted-text" style="margin-bottom:8px;">
-                  Notas em comum: <strong>${tr.commonNotes.length ? tr.commonNotes.join(', ') : 'Movimento diatônico/cromático'}</strong>
+                  Notas em comum: <strong>${tr.commonNotes.length ? escapeHtml(tr.commonNotes.join(', ')) : 'Movimento diatônico/cromático'}</strong>
                 </div>
                 <div class="vl-moves">
                   ${tr.movements.map((mv) => `
                     <span class="vl-pill ${mv.delta === 0 ? 'common' : Math.abs(mv.delta) <= 2 ? 'step' : 'leap'}">
-                      ${mv.from}→${mv.to} (${mv.delta === 0 ? '0' : mv.delta > 0 ? `+${mv.delta}st` : `${mv.delta}st`})
+                      ${escapeHtml(mv.from)}→${escapeHtml(mv.to)} (${mv.delta === 0 ? '0' : mv.delta > 0 ? `+${mv.delta}st` : `${mv.delta}st`})
                     </span>
                   `).join('')}
                 </div>
@@ -438,13 +480,13 @@ export const ModProgressions = {
         ${this.state.analysisTab === 'ai' ? `
           <div class="ai-grid-3">
             <div class="subcard">
-              <h4 class="subcard-title">Escalas para Solar</h4>
+              <h4 class="subcard-title">Escalas para Solar (${escapeHtml(firstChordName)})</h4>
               <div class="ai-list">
                 ${aiScales.slice(0, 4).map((s) => `
                   <div class="ai-item">
-                    <div class="ai-item-head"><strong>${s.title}</strong><span class="badge badge-success">${s.match}%</span></div>
-                    <p class="muted-text small">${s.mood}</p>
-                    <button class="btn btn-ghost btn-xs prog-ai-scale" data-r="${s.rootPc}" data-sc="${s.scaleId}">Abrir no Braço ${icon('arrowRight', 12)}</button>
+                    <div class="ai-item-head"><strong>${escapeHtml(s.title)}</strong><span class="badge badge-success">${s.match}%</span></div>
+                    <p class="muted-text small">${escapeHtml(s.mood)}</p>
+                    <button type="button" class="btn btn-ghost btn-xs prog-ai-scale" data-r="${s.rootPc}" data-sc="${escapeHtml(s.scaleId)}">Abrir no Braço ${icon('arrowRight', 12)}</button>
                   </div>
                 `).join('')}
               </div>
@@ -454,11 +496,11 @@ export const ModProgressions = {
               <div class="ai-list">
                 ${aiArps.map((item) => `
                   <div class="ai-item">
-                    <div class="ai-item-head"><strong>${item.roman} · ${item.chordName}</strong></div>
+                    <div class="ai-item-head"><strong>${escapeHtml(item.roman)} · ${escapeHtml(item.chordName)}</strong></div>
                     ${item.recommendations.map((rec) => `
                       <div class="ai-sub-row">
-                        <span><code>${rec.label}</code> <small class="muted-text">${rec.role}</small></span>
-                        <button class="btn btn-ghost btn-xs prog-ai-arp" data-r="${rec.rootPc}" data-arp="${rec.arpId}">Ver</button>
+                        <span><code>${escapeHtml(rec.label)}</code> <small class="muted-text">${escapeHtml(rec.role)}</small></span>
+                        <button type="button" class="btn btn-ghost btn-xs prog-ai-arp" data-r="${rec.rootPc}" data-arp="${escapeHtml(rec.arpId)}">Ver</button>
                       </div>
                     `).join('')}
                   </div>
@@ -466,12 +508,12 @@ export const ModProgressions = {
               </div>
             </div>
             <div class="subcard">
-              <h4 class="subcard-title">Substituições Harmônicas</h4>
+              <h4 class="subcard-title">Substituições (${escapeHtml(secondChordName)})</h4>
               <div class="ai-list">
                 ${aiSubs.map((sub) => `
                   <div class="ai-item">
-                    <div class="ai-item-head"><strong>${sub.chord}</strong><span class="badge badge-info">${sub.type}</span></div>
-                    <p class="muted-text small">${sub.explanation}</p>
+                    <div class="ai-item-head"><strong>${escapeHtml(sub.chord)}</strong><span class="badge badge-info">${escapeHtml(sub.type)}</span></div>
+                    <p class="muted-text small">${escapeHtml(sub.explanation)}</p>
                   </div>
                 `).join('')}
               </div>
@@ -482,21 +524,21 @@ export const ModProgressions = {
 
       <!-- Stage / Focus Mode Fullscreen Overlay -->
       ${this.state.stageMode ? `
-        <div class="stage-overlay" role="dialog" aria-modal="true" aria-label="Modo Palco — Progressão">
+        <div class="stage-overlay" id="prog-stage-overlay" role="dialog" aria-modal="true" aria-label="Modo Palco — Progressão">
           <div class="stage-header">
             <div>
-              <h2 class="stage-title">${prog.name} — Tom de ${keyName}</h2>
+              <h2 class="stage-title">${escapeHtml(prog.name)} — Tom de ${escapeHtml(keyBadgeLabel)}</h2>
               <div class="stage-beat-dots">
                 <span class="beat-dot ${this.state.activeBeat === 0 ? 'on' : ''}">1</span>
                 <span class="beat-dot ${this.state.activeBeat === 1 ? 'on' : ''}">2</span>
                 <span class="beat-dot ${this.state.activeBeat === 2 ? 'on' : ''}">3</span>
                 <span class="beat-dot ${this.state.activeBeat === 3 ? 'on' : ''}">4</span>
-                <span class="mono-text muted-text" style="margin-left:10px;">${effBpm} BPM</span>
+                <span id="stage-prog-bpm-label" class="mono-text muted-text" style="margin-left:10px;">${effBpm} BPM</span>
               </div>
             </div>
             <div class="action-bar stable-actions">
-              <button id="stage-prog-play" class="btn btn-primary btn-play-toggle">${icon(this.state.isPlaying ? 'stop' : 'play', 14)}<span>${this.state.isPlaying ? 'Parar' : 'Tocar'}</span></button>
-              <button id="stage-prog-close" class="btn btn-ghost">${icon('minimize', 15)} Sair do Palco</button>
+              <button type="button" id="stage-prog-play" class="btn btn-primary btn-play-toggle">${icon(this.state.isPlaying ? 'stop' : 'play', 14)}<span>${this.state.isPlaying ? 'Parar' : 'Tocar'}</span></button>
+              <button type="button" id="stage-prog-close" class="btn btn-ghost">${icon('minimize', 15)} Sair do Palco</button>
             </div>
           </div>
           <div class="stage-chords-grid">
@@ -509,11 +551,12 @@ export const ModProgressions = {
               return `
                 <div class="stage-chord-card ${this.state.activeChordIdx === idx ? 'playing' : ''}" data-pchord-idx="${idx}">
                   <div class="stage-chord-head">
-                    <span class="roman-badge">${ch.roman}</span>
-                    <strong class="stage-chord-title-sweep">${cName}</strong>
+                    <span class="roman-badge">${escapeHtml(ch.roman)}</span>
+                    <strong class="stage-chord-title-sweep">${escapeHtml(cName)}</strong>
+                    ${steps.length !== 8 ? `<span class="badge badge-gold">${steps.length / 2}t</span>` : ''}
                   </div>
                   ${sh ? renderVerticalChordSVG(sh, { compact: false }) : ''}
-                  <div class="small muted-text" style="margin-bottom:6px;">${sh?.label || ''}</div>
+                  <div class="small muted-text" style="margin-bottom:6px;">${escapeHtml(sh?.label || '')}</div>
                   ${renderStageCadenceBoxHTML(steps, { activeStep, cardKey: String(idx) })}
                 </div>
               `;
@@ -528,24 +571,40 @@ export const ModProgressions = {
     if (cofMount) {
       renderCircleOfFifths(cofMount, {
         selectedRootPc: this.state.keyPc,
-        onSelectKey: (pc) => {
+        selectedQuality: this.state.keyQuality,
+        onSelectKey: (pc, quality) => {
           this.state.keyPc = pc;
+          this.state.keyQuality = quality === 'min' ? 'min' : 'maj';
           this.state.customShapeIndices = {};
           this.refreshAndKeepPlaying(container, app);
         },
       });
     }
 
-    this.bindEvents(container, app, prog, shapes, indices, pools, keyName, editingIdx);
+    this.bindEvents(container, app, prog, shapes, indices, pools, keyName, keyBadgeLabel, editingIdx);
   },
 
-  bindEvents(container, app, prog, shapes, indices, pools, keyName, editingIdx) {
+  bindEvents(container, app, prog, shapes, indices, pools, keyName, keyBadgeLabel, editingIdx) {
+    const syncAllBpmInputs = (clean) => {
+      const r1 = container.querySelector('#prog-pb-bpm-range');
+      const n1 = container.querySelector('#prog-pb-bpm');
+      const r2 = container.querySelector('#prog-cadence-editor .ce-bpm-range');
+      const n2 = container.querySelector('#prog-cadence-editor .ce-bpm-num');
+      const st = container.querySelector('#stage-prog-bpm-label');
+      if (r1) r1.value = clean;
+      if (n1) n1.value = clean;
+      if (r2) r2.value = clean;
+      if (n2) n2.value = clean;
+      if (st) st.textContent = `${clean} BPM`;
+    };
+
     bindPlaybackControls(container, {
       mode: 'chord',
       idPrefix: 'prog-pb',
       momentaryOnly: true,
       onBpmChange: (bpm) => {
         this.state.momentaryBpm = bpm;
+        syncAllBpmInputs(bpm);
         if (this.state.isPlaying) {
           this.startPlayback(container, prog, shapes);
         }
@@ -562,6 +621,7 @@ export const ModProgressions = {
     container.querySelectorAll('[data-prog-key]').forEach((btn) => {
       btn.addEventListener('click', () => {
         this.state.keyPc = Number(btn.dataset.progKey);
+        this.state.keyQuality = 'maj';
         this.state.customShapeIndices = {};
         this.refreshAndKeepPlaying(container, app);
       });
@@ -680,25 +740,25 @@ export const ModProgressions = {
           this.refreshAndKeepPlaying(container, app);
         });
 
-        const syncEditorBpm = (val) => {
-          const clean = Math.max(40, Math.min(220, Math.round(Number(val) || 100)));
+        const previewBpmUi = (val) => {
+          const num = Number(val);
+          const clean = Number.isFinite(num) ? Math.max(40, Math.min(220, Math.round(num))) : 100;
           this.state.momentaryBpm = clean;
-          const r1 = container.querySelector('#prog-pb-bpm-range');
-          const n1 = container.querySelector('#prog-pb-bpm');
-          const r2 = editor.querySelector('.ce-bpm-range');
-          const n2 = editor.querySelector('.ce-bpm-num');
-          if (r1) r1.value = clean;
-          if (n1) n1.value = clean;
-          if (r2) r2.value = clean;
-          if (n2) n2.value = clean;
+          syncAllBpmInputs(clean);
+          return clean;
+        };
+        const commitEditorBpm = (val) => {
+          previewBpmUi(val);
           if (this.state.isPlaying) this.startPlayback(container, prog, shapes);
         };
-        editor.querySelector('.ce-bpm-range')?.addEventListener('input', (e) => syncEditorBpm(e.target.value));
-        editor.querySelector('.ce-bpm-num')?.addEventListener('change', (e) => syncEditorBpm(e.target.value));
+        editor.querySelector('.ce-bpm-range')?.addEventListener('input', (e) => previewBpmUi(e.target.value));
+        editor.querySelector('.ce-bpm-range')?.addEventListener('change', (e) => commitEditorBpm(e.target.value));
+        editor.querySelector('.ce-bpm-num')?.addEventListener('change', (e) => commitEditorBpm(e.target.value));
 
         editor.querySelector('.ce-preview')?.addEventListener('click', () => {
           const sh = shapes[editingIdx];
           if (!sh) return;
+          if (this.state.isPlaying) this.stopPlayback(container);
           const midis = sh.stringNotes.filter((n) => !n.muted).map((n) => n.midi);
           AudioEngine.playChordWithCadence(midis, {
             bpm: this.getEffectiveBpm(),
@@ -729,17 +789,25 @@ export const ModProgressions = {
       }
     }
 
+    const previewSingleChord = (el) => {
+      const idx = Number(el.dataset.playIdx);
+      const shape = shapes[idx];
+      if (!shape) return;
+      if (this.state.isPlaying) this.stopPlayback(container);
+      const midis = shape.stringNotes.filter((n) => !n.muted).map((n) => n.midi);
+      AudioEngine.playChordWithCadence(midis, {
+        bpm: this.getEffectiveBpm(),
+        customSteps: this.getStepsForChord(idx),
+        loop: false,
+      });
+    };
+
     container.querySelectorAll('.pchord-diagram-click').forEach((el) => {
-      el.addEventListener('click', () => {
-        const idx = Number(el.dataset.playIdx);
-        const shape = shapes[idx];
-        if (shape) {
-          const midis = shape.stringNotes.filter((n) => !n.muted).map((n) => n.midi);
-          AudioEngine.playChordWithCadence(midis, {
-            bpm: this.getEffectiveBpm(),
-            customSteps: this.getStepsForChord(idx),
-            loop: false,
-          });
+      el.addEventListener('click', () => previewSingleChord(el));
+      el.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          previewSingleChord(el);
         }
       });
     });
@@ -766,19 +834,29 @@ export const ModProgressions = {
     container.querySelector('#prog-play')?.addEventListener('click', togglePlay);
     container.querySelector('#stage-prog-play')?.addEventListener('click', togglePlay);
 
+    const closeStage = () => {
+      this.state.stageMode = false;
+      this.render(container, app);
+    };
+
     container.querySelector('#prog-stage-btn')?.addEventListener('click', () => {
       this.state.stageMode = true;
       this.render(container, app);
     });
-    container.querySelector('#stage-prog-close')?.addEventListener('click', () => {
-      this.state.stageMode = false;
-      this.render(container, app);
-    });
+    container.querySelector('#stage-prog-close')?.addEventListener('click', closeStage);
+
+    const stageOverlay = container.querySelector('#prog-stage-overlay');
+    if (stageOverlay) {
+      this._stageA11yCleanup = attachModalAccessibility(stageOverlay, {
+        onClose: closeStage,
+        initialFocus: stageOverlay.querySelector('#stage-prog-close'),
+      });
+    }
 
     container.querySelector('#prog-fav')?.addEventListener('click', () => {
       const added = Storage.toggleFavorite('progressions', {
         id: `prog_${this.state.keyPc}_${prog.id}`,
-        title: `${prog.name} em ${keyName}`,
+        title: `${prog.name} em ${keyBadgeLabel}`,
         subtitle: `${prog.genre} · ${prog.numerals}`,
         keyPc: this.state.keyPc,
         progId: prog.id,
@@ -791,13 +869,15 @@ export const ModProgressions = {
       app.navigate('composer', {
         importProg: {
           keyPc: this.state.keyPc,
+          scaleId: this.inferScaleIdForProg(prog),
           chords: prog.chords.map((c, idx) => ({
             rootPc: Theory.mod12(this.state.keyPc + c.degree),
             type: c.type,
-            beats: 4,
+            beats: Math.max(1, this.getStepsForChord(idx).length / 2),
             shapeIdx: indices[idx] || 0,
+            customSteps: this.state.momentaryChordSteps[idx] ? this.state.momentaryChordSteps[idx].slice() : undefined,
           })),
-          label: `${prog.name} (${keyName})`,
+          label: `${prog.name} (${keyBadgeLabel})`,
         },
       });
     });
@@ -809,18 +889,22 @@ export const ModProgressions = {
       btn.addEventListener('click', () => app.navigate('arpeggios', { rootPc: Number(btn.dataset.r), arpeggioId: btn.dataset.arp }));
     });
 
-    container.querySelector('#cof-export-png')?.addEventListener('click', () => {
+    container.querySelector('#cof-export-png')?.addEventListener('click', async () => {
       const svg = container.querySelector('#cof-svg');
-      ExportTools.exportSvgAsPng(svg, `circle-of-fifths-${keyName}.png`, `Circle of Fifths — Tom ${keyName}`);
-      app.toast('Círculo das Quintas exportado em PNG!');
+      const ok = await ExportTools.exportSvgAsPng(
+        svg,
+        `${sanitizeFilename(`circle-of-fifths-${keyBadgeLabel}`)}.png`,
+        `Circle of Fifths — Tom ${keyBadgeLabel}`
+      );
+      app.toast(ok ? 'Círculo das Quintas exportado em PNG!' : 'Não foi possível exportar o PNG.');
     });
 
     container.querySelector('#prog-pdf')?.addEventListener('click', () => {
       const diagrams = prog.chords.map((ch, idx) => {
         const sh = shapes[idx];
-        return `<div style="display:inline-block;margin:8px;text-align:center;"><div><strong>${ch.roman}</strong></div>${sh ? renderVerticalChordSVG(sh, { compact: true }) : ''}</div>`;
+        return `<div style="display:inline-block;margin:8px;text-align:center;"><div><strong>${escapeHtml(ch.roman)}</strong></div>${sh ? renderVerticalChordSVG(sh, { compact: true }) : ''}</div>`;
       }).join('');
-      ExportTools.exportPdfSheet(`${prog.name} — Tom de ${keyName}`, `Gênero: ${prog.genre} | Graus: ${prog.numerals}`, `<div class="print-section">${diagrams}</div>`);
+      ExportTools.exportPdfSheet(`${prog.name} — Tom de ${keyBadgeLabel}`, `Gênero: ${prog.genre} | Graus: ${prog.numerals}`, `<div class="print-section">${diagrams}</div>`);
     });
   },
 };

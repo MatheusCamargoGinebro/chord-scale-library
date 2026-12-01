@@ -132,9 +132,9 @@
     },
     {
       "id": "metal_phrygian",
-      "name": "Dark Phrygian Metal (i - bII - bVII - i)",
+      "name": "Dark Phrygian Metal (i - bII - bvii - i)",
       "genre": "Metal",
-      "numerals": "i - bII - bVII - i",
+      "numerals": "i - bII - bvii - i",
       "bpm": 152,
       "description": "Riff sombrio e agressivo explorando o semitom característico do modo Frígio.",
       "chords": [
@@ -146,9 +146,9 @@
     },
     {
       "id": "funk_dorian",
-      "name": "Dorian Funk Groove (i7 - IV9 - i7 - IV13)",
+      "name": "Dorian Funk Groove (i7 - IV9 - i9 - IV13)",
       "genre": "Funk",
-      "numerals": "i7 - IV9 - i7 - IV13",
+      "numerals": "i7 - IV9 - i9 - IV13",
       "bpm": 108,
       "description": "Vamp clássico de Funk e Soul explorando a 6ª maior do modo Dórico.",
       "chords": [

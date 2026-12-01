@@ -1,12 +1,13 @@
 /**
  * Module 3: Scale Builder (Construtor de Escalas)
- * Clean categorized scale selector, inline BPM + Melodic Cadence controls,
- * CAGED boxes, Regional shapes, 2/3/4 NPS, and crisp SVG icons.
+ * Clean unmount/stopPlayback clearing activeMidi, NPS empty feedback,
+ * validated share params, full interval names, clean PDF opacity & ARIA.
  */
 
 import { Theory } from '../core/theory.js';
 import { ScaleEngine } from '../core/scaleEngine.js';
 import { Storage } from '../core/storage.js';
+import { safePc, sanitizeFilename } from '../core/sanitize.js';
 import { AudioEngine } from '../audio/audioEngine.js';
 import { RhythmEngine } from '../audio/rhythmEngine.js';
 import { renderFretboard } from '../ui/fretboard.js';
@@ -14,10 +15,12 @@ import { ExportTools } from '../ui/exportTools.js';
 import { icon } from '../ui/icons.js';
 import { renderPlaybackControlsHTML, bindPlaybackControls } from '../ui/playbackBar.js';
 
+const VALID_SYSTEMS = new Set(['all', 'caged', 'regions', '2nps', '3nps', '4nps']);
+
 export const ModScales = {
   id: 'scales',
   state: {
-    rootPc: 9, // A
+    rootPc: 9,
     scaleId: 'pentatonic_minor',
     activeCategory: 'Pentatônicas & Blues',
     displayMode: 'notes',
@@ -28,9 +31,25 @@ export const ModScales = {
     activeMidi: null,
   },
 
+  unmount() {
+    this.stopPlayback();
+  },
+
+  stopPlayback(container = null) {
+    AudioEngine.stopSequence();
+    this.state.isPlaying = false;
+    this.state.activeMidi = null;
+    if (container) {
+      const svg = container.querySelector('#scale-fretboard-svg');
+      if (svg) svg.querySelectorAll('.fb-cell').forEach((g) => { g.style.opacity = '1'; });
+      const playBtn = container.querySelector('#sc-play');
+      if (playBtn) playBtn.innerHTML = `${icon('play', 14)} Tocar Escala`;
+    }
+  },
+
   applyExternal(opts = {}) {
-    if (opts.rootPc !== undefined) this.state.rootPc = Theory.mod12(opts.rootPc);
-    if (opts.scaleId) {
+    if (opts.rootPc !== undefined) this.state.rootPc = safePc(opts.rootPc, 9);
+    if (opts.scaleId && Theory.hasScale(opts.scaleId)) {
       this.state.scaleId = opts.scaleId;
       const sc = Theory.getScale(opts.scaleId);
       if (sc) this.state.activeCategory = sc.category;
@@ -43,9 +62,9 @@ export const ModScales = {
   },
 
   applyShareParams(p) {
-    if (p.r !== undefined) this.state.rootPc = Theory.mod12(Number(p.r));
-    if (p.sc) this.applyExternal({ scaleId: p.sc });
-    if (p.sys) this.state.shapeSystem = p.sys;
+    if (p.r !== undefined) this.state.rootPc = safePc(p.r, 9);
+    if (p.sc && Theory.hasScale(p.sc)) this.applyExternal({ scaleId: p.sc });
+    if (p.sys && VALID_SYSTEMS.has(p.sys)) this.state.shapeSystem = p.sys;
   },
 
   getShapesForSystem(tuning) {
@@ -63,15 +82,28 @@ export const ModScales = {
     const tuning = Theory.getTuning();
     const sc = Theory.getScale(this.state.scaleId);
     const scaleNotes = Theory.getScaleNotes(this.state.rootPc, this.state.scaleId);
-    const rootName = Theory.pcToNote(this.state.rootPc, Theory.useFlatsForRoot(this.state.rootPc));
+    const useFlats = Theory.useFlatsForRoot(this.state.rootPc, sc.intervals);
+    const rootName = Theory.pcToNote(this.state.rootPc, useFlats);
     const fullName = `${rootName} ${sc.name}`;
 
     const shapes = this.getShapesForSystem(tuning);
     if (this.state.selectedShapeIdx >= shapes.length) this.state.selectedShapeIdx = 0;
     const activeShape = this.state.shapeSystem === 'all' ? null : shapes[this.state.selectedShapeIdx] || null;
+    const noNpsShapes = this.state.shapeSystem !== 'all' && shapes.length === 0;
 
-    const allPos = ScaleEngine.getFretboardPositions(this.state.rootPc, sc.intervals, tuning, 24);
-    const displayPos = activeShape ? activeShape.notes : allPos;
+    const shortByPc = new Map();
+    scaleNotes.forEach((n) => shortByPc.set(n.pc, n));
+
+    const allPos = ScaleEngine.getFretboardPositions(this.state.rootPc, sc.intervals, tuning, 24, useFlats).map((p) => {
+      const sn = shortByPc.get(p.pc);
+      return sn ? { ...p, short: sn.short, note: sn.note } : p;
+    });
+    const displayPos = activeShape
+      ? activeShape.notes.map((p) => {
+          const sn = shortByPc.get(p.pc);
+          return sn ? { ...p, short: sn.short, note: sn.note } : p;
+        })
+      : allPos;
     const cagedOverlay = this.state.shapeSystem === 'caged' ? (activeShape ? [activeShape] : shapes) : null;
 
     const favId = `scale_${this.state.rootPc}_${this.state.scaleId}`;
@@ -88,41 +120,39 @@ export const ModScales = {
           <p class="module-subtitle">Explore notas, intervalos, sistema CAGED e digitações 2, 3 e 4 notas por corda.</p>
         </div>
         <div class="action-bar">
-          <button id="sc-play" class="btn btn-primary">${icon(this.state.isPlaying ? 'stop' : 'play', 14)} ${this.state.isPlaying ? 'Parar' : 'Tocar Escala'}</button>
-          <button id="sc-loop" class="btn ${this.state.loopPlay ? 'btn-gold-active' : 'btn-ghost'} btn-sm">${icon('repeat', 14)} Loop</button>
-          <button id="sc-fav" class="btn ${isFav ? 'btn-gold-active' : 'btn-ghost'} btn-icon" title="${isFav ? 'Remover dos favoritos' : 'Favoritar escala'}">${icon(isFav ? 'starFilled' : 'favorites', 15)}</button>
-          <button id="sc-png" class="btn btn-ghost btn-sm">${icon('image', 14)} PNG</button>
-          <button id="sc-pdf" class="btn btn-ghost btn-sm">${icon('fileText', 14)} PDF</button>
+          <button type="button" id="sc-play" class="btn btn-primary btn-play-toggle">${icon(this.state.isPlaying ? 'stop' : 'play', 14)} ${this.state.isPlaying ? 'Parar' : 'Tocar Escala'}</button>
+          <button type="button" id="sc-loop" class="btn ${this.state.loopPlay ? 'btn-gold-active' : 'btn-ghost'} btn-sm" aria-pressed="${this.state.loopPlay}">${icon('repeat', 14)} Loop</button>
+          <button type="button" id="sc-fav" class="btn ${isFav ? 'btn-gold-active' : 'btn-ghost'} btn-icon" aria-label="${isFav ? 'Remover escala dos favoritos' : 'Favoritar escala'}" aria-pressed="${isFav}" title="${isFav ? 'Remover dos favoritos' : 'Favoritar escala'}">${icon(isFav ? 'starFilled' : 'favorites', 15)}</button>
+          <button type="button" id="sc-png" class="btn btn-ghost btn-sm">${icon('image', 14)} PNG</button>
+          <button type="button" id="sc-pdf" class="btn btn-ghost btn-sm">${icon('fileText', 14)} PDF</button>
         </div>
       </div>
 
-      <!-- Compact Root & Categorized Scale Picker -->
       <section class="card selector-card">
         <div class="selector-group" style="margin-bottom:12px;">
-          <label class="field-label">Tônica</label>
+          <span class="field-label">Tônica</span>
           <div class="pill-grid root-pills">
             ${Theory.getAllRoots().map((r) => `
-              <button class="pill-btn ${r.pc === this.state.rootPc ? 'active' : ''}" data-sc-root="${r.pc}">
+              <button type="button" class="pill-btn ${r.pc === this.state.rootPc ? 'active' : ''}" data-sc-root="${r.pc}">
                 ${r.short || r.label}
               </button>
             `).join('')}
           </div>
         </div>
 
-        <div class="segmented-tabs">
+        <div class="segmented-tabs" role="tablist" aria-label="Categorias de escalas">
           ${categories.map((cat) => `
-            <button class="seg-tab ${cat === this.state.activeCategory ? 'active' : ''}" data-sc-cat="${cat}">${cat}</button>
+            <button type="button" role="tab" aria-selected="${cat === this.state.activeCategory}" class="seg-tab ${cat === this.state.activeCategory ? 'active' : ''}" data-sc-cat="${cat}">${cat}</button>
           `).join('')}
         </div>
 
         <div class="pill-wrap" style="margin-top:10px;">
           ${visibleScales.map((s) => `
-            <button class="pill-btn pill-sm ${s.id === this.state.scaleId ? 'active' : ''}" data-sc-id="${s.id}">${s.name}</button>
+            <button type="button" class="pill-btn pill-sm ${s.id === this.state.scaleId ? 'active' : ''}" data-sc-id="${s.id}">${s.name}</button>
           `).join('')}
         </div>
       </section>
 
-      <!-- Main Scale Board & Inline Playback -->
       <section class="card">
         <div class="chord-hero-top" style="margin-bottom:12px;">
           <div>
@@ -142,7 +172,7 @@ export const ModScales = {
 
         <div class="controls-split" style="margin-top:14px;">
           <div>
-            <label class="field-label">Sistema de Shapes</label>
+            <span class="field-label">Sistema de Shapes</span>
             <div class="pill-wrap">
               ${[
                 ['all', 'Braço Inteiro'],
@@ -152,12 +182,12 @@ export const ModScales = {
                 ['3nps', '3NPS'],
                 ['4nps', '4NPS'],
               ].map(([id, label]) => `
-                <button class="pill-btn pill-sm ${this.state.shapeSystem === id ? 'active' : ''}" data-sc-sys="${id}">${label}</button>
+                <button type="button" class="pill-btn pill-sm ${this.state.shapeSystem === id ? 'active' : ''}" data-sc-sys="${id}">${label}</button>
               `).join('')}
             </div>
           </div>
           <div>
-            <label class="field-label">Rótulos</label>
+            <span class="field-label">Rótulos</span>
             <div class="pill-wrap">
               ${[
                 ['notes', 'Notas'],
@@ -165,7 +195,7 @@ export const ModScales = {
                 ['degrees', 'Graus'],
                 ['roots', 'Só Tônicas'],
               ].map(([id, label]) => `
-                <button class="pill-btn pill-sm ${this.state.displayMode === id ? 'active' : ''}" data-sc-disp="${id}">${label}</button>
+                <button type="button" class="pill-btn pill-sm ${this.state.displayMode === id ? 'active' : ''}" data-sc-disp="${id}">${label}</button>
               `).join('')}
             </div>
           </div>
@@ -174,22 +204,23 @@ export const ModScales = {
         ${shapes.length ? `
           <div class="shape-pills-bar">
             ${shapes.map((sh, idx) => `
-              <button class="pill-btn pill-sm ${idx === this.state.selectedShapeIdx ? 'active' : ''}" data-sc-sh="${idx}">
+              <button type="button" class="pill-btn pill-sm ${idx === this.state.selectedShapeIdx ? 'active' : ''}" data-sc-sh="${idx}">
                 ${sh.name} <small>(${sh.startFret}–${sh.endFret})</small>
               </button>
             `).join('')}
           </div>
+        ` : noNpsShapes ? `
+          <p class="small muted-text" style="margin-top:10px;">Nenhum shape ergonômico encontrado em <strong>${this.state.shapeSystem.toUpperCase()}</strong> para ${sc.name} (distância excede o alcance natural dos dedos). Exibindo braço inteiro como referência.</p>
         ` : ''}
 
         <div class="fretboard-scroll" id="scale-fretboard-mount"></div>
 
-        <!-- Compact Interval Strip below fretboard -->
         <div class="scale-intervals-row" style="margin-top:14px;">
           ${scaleNotes.map((n) => `
             <div class="interval-card" style="border-top:3px solid ${n.color}">
               <span class="iv-deg">${n.short}</span>
               <strong class="iv-note">${n.note}</strong>
-              <span class="iv-name">${n.name.split(' ')[0]}</span>
+              <span class="iv-name">${n.name}</span>
             </div>
           `).join('')}
         </div>
@@ -223,7 +254,8 @@ export const ModScales = {
 
     container.querySelectorAll('[data-sc-root]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        this.state.rootPc = Number(btn.dataset.scRoot);
+        this.stopPlayback();
+        this.state.rootPc = safePc(btn.dataset.scRoot, 9);
         this.state.selectedShapeIdx = 0;
         this.render(container, app);
       });
@@ -231,6 +263,7 @@ export const ModScales = {
 
     container.querySelectorAll('[data-sc-id]').forEach((btn) => {
       btn.addEventListener('click', () => {
+        this.stopPlayback();
         this.state.scaleId = btn.dataset.scId;
         this.state.selectedShapeIdx = 0;
         this.render(container, app);
@@ -239,6 +272,7 @@ export const ModScales = {
 
     container.querySelectorAll('[data-sc-sys]').forEach((btn) => {
       btn.addEventListener('click', () => {
+        this.stopPlayback();
         this.state.shapeSystem = btn.dataset.scSys;
         this.state.selectedShapeIdx = 0;
         this.render(container, app);
@@ -254,6 +288,7 @@ export const ModScales = {
 
     container.querySelectorAll('[data-sc-sh]').forEach((btn) => {
       btn.addEventListener('click', () => {
+        this.stopPlayback();
         this.state.selectedShapeIdx = Number(btn.dataset.scSh);
         this.render(container, app);
       });
@@ -261,14 +296,13 @@ export const ModScales = {
 
     container.querySelector('#sc-loop')?.addEventListener('click', () => {
       this.state.loopPlay = !this.state.loopPlay;
+      if (this.state.isPlaying) AudioEngine.isLooping = this.state.loopPlay;
       this.render(container, app);
     });
 
     container.querySelector('#sc-play')?.addEventListener('click', () => {
       if (this.state.isPlaying) {
-        AudioEngine.stopSequence();
-        this.state.isPlaying = false;
-        this.state.activeMidi = null;
+        this.stopPlayback(container);
         this.render(container, app);
         return;
       }
@@ -321,14 +355,20 @@ export const ModScales = {
       this.render(container, app);
     });
 
-    container.querySelector('#sc-png')?.addEventListener('click', () => {
+    container.querySelector('#sc-png')?.addEventListener('click', async () => {
       const svg = container.querySelector('#scale-fretboard-svg');
-      ExportTools.exportSvgAsPng(svg, `escala-${fullName.replace(/\s+/g, '_')}.png`, `${fullName} (${sc.formula})`);
-      app.toast('Escala exportada em PNG!');
+      const ok = await ExportTools.exportSvgAsPng(svg, `escala-${sanitizeFilename(fullName)}.png`, `${fullName} (${sc.formula})`);
+      app.toast(ok ? 'Escala exportada em PNG!' : 'Não foi possível exportar o PNG.');
     });
 
     container.querySelector('#sc-pdf')?.addEventListener('click', () => {
-      const svgHtml = container.querySelector('#scale-fretboard-mount')?.innerHTML || '';
+      const mount = container.querySelector('#scale-fretboard-mount');
+      let svgHtml = '';
+      if (mount) {
+        const clone = mount.cloneNode(true);
+        clone.querySelectorAll('.fb-cell').forEach((g) => { g.style.opacity = '1'; });
+        svgHtml = clone.innerHTML;
+      }
       const rows = scaleNotes.map((n) => `<tr><td>${n.short}</td><td><strong>${n.note}</strong></td><td>${n.name}</td></tr>`).join('');
       ExportTools.exportPdfSheet(
         `Escala ${fullName}`,

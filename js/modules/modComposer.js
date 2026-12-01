@@ -12,6 +12,7 @@
 import { Theory } from '../core/theory.js';
 import { ChordEngine } from '../core/chordEngine.js';
 import { Storage } from '../core/storage.js';
+import { escapeHtml, safePc, attachModalAccessibility } from '../core/sanitize.js';
 import { AudioEngine, getPresetSteps } from '../audio/audioEngine.js';
 import { RhythmEngine } from '../audio/rhythmEngine.js';
 import { renderVerticalChordSVG } from '../ui/chordDiagram.js';
@@ -51,6 +52,8 @@ const SECTION_TYPES = ['Verso', 'Pré-Refrão', 'Refrão', 'Solo', 'Ponte', 'Int
 
 export const ModComposer = {
   id: 'composer',
+  _lastContainer: null,
+  _stageA11yCleanup: null,
   state: {
     songs: null,
     activeSongId: null,
@@ -122,20 +125,56 @@ export const ModComposer = {
   applyExternal(opts = {}) {
     this.ensureLoaded();
     if (opts.importProg) {
-      const song = this.getActiveSong();
-      if (song) {
-        song.sections.push({
-          id: `sec_${Date.now()}`,
-          type: 'Refrão',
-          repeats: 2,
-          scaleId: 'major',
-          scaleRootPc: opts.importProg.keyPc,
-          chords: opts.importProg.chords,
-          notes: `Importado de Progressões: ${opts.importProg.label}`,
-        });
-        this.save();
+      let song = this.getActiveSong();
+      if (!song) {
+        song = {
+          id: `song_${Date.now()}`,
+          title: opts.importProg.label || 'Nova Música',
+          keyPc: safePc(opts.importProg.keyPc, 0),
+          bpm: RhythmEngine.bpm || 110,
+          updatedAt: Date.now(),
+          sections: [],
+        };
+        this.state.songs.unshift(song);
+        this.state.activeSongId = song.id;
       }
+      const secId = `sec_${Date.now()}`;
+      const importedChords = (opts.importProg.chords || []).map((c, idx) => {
+        if (Array.isArray(c.customSteps) && c.customSteps.length) {
+          this.state.momentaryChordSteps[`${secId}:${idx}`] = c.customSteps.slice();
+        }
+        return {
+          rootPc: safePc(c.rootPc, 0),
+          type: c.type || 'maj',
+          beats: Number(c.beats) || 4,
+          shapeIdx: Number.isInteger(c.shapeIdx) ? c.shapeIdx : 0,
+        };
+      });
+      song.sections.push({
+        id: secId,
+        type: 'Refrão',
+        repeats: 2,
+        scaleId: opts.importProg.scaleId && Theory.hasScale(opts.importProg.scaleId) ? opts.importProg.scaleId : 'major',
+        scaleRootPc: safePc(opts.importProg.keyPc, 0),
+        chords: importedChords,
+        notes: `Importado de Progressões: ${opts.importProg.label || ''}`,
+      });
+      this.save();
     }
+  },
+
+  unmount() {
+    if (this._cleanupTabRecorder) {
+      this._cleanupTabRecorder();
+      this._cleanupTabRecorder = null;
+    }
+    this.stopPlayback(this._lastContainer);
+    if (this._stageA11yCleanup) {
+      this._stageA11yCleanup();
+      this._stageA11yCleanup = null;
+    }
+    this.state.stageMode = false;
+    this._lastContainer = null;
   },
 
   getEffectiveBpm(song) {
@@ -173,6 +212,72 @@ export const ModComposer = {
     Object.assign(this.state.momentaryChordSteps, updated);
   },
 
+  clearSectionMomentarySteps(secId) {
+    Object.keys(this.state.momentaryChordSteps).forEach((k) => {
+      if (k.startsWith(`${secId}:`)) delete this.state.momentaryChordSteps[k];
+    });
+  },
+
+  adjustEditingKeyOnRemove(secId, removedIdx) {
+    ['editingKey', 'editingTabKey'].forEach((prop) => {
+      const k = this.state[prop];
+      if (!k || k.secId !== secId) return;
+      if (k.cIdx === removedIdx) this.state[prop] = null;
+      else if (k.cIdx > removedIdx) k.cIdx -= 1;
+    });
+  },
+
+  moveSongItem(song, fromSIdx, fromCIdx, toSIdx, toCIdx) {
+    const fromSec = song.sections[fromSIdx];
+    const toSec = song.sections[toSIdx];
+    if (!fromSec || !toSec) return false;
+    if (fromCIdx < 0 || fromCIdx >= fromSec.chords.length) return false;
+    const clampedTo = Math.max(0, Math.min(toSec.chords.length, toCIdx));
+    if (fromSIdx === toSIdx && (fromCIdx === clampedTo || fromCIdx === toCIdx)) return false;
+
+    const movedSteps = this.state.momentaryChordSteps[`${fromSec.id}:${fromCIdx}`]
+      ? this.state.momentaryChordSteps[`${fromSec.id}:${fromCIdx}`].slice()
+      : null;
+
+    // Extract item & shift source section's momentary steps
+    const [moved] = fromSec.chords.splice(fromCIdx, 1);
+    this.shiftMomentaryStepsOnRemove(fromSec.id, fromCIdx, fromSec.chords.length);
+
+    // Compute final insertion index in destination section
+    const insertIdx = Math.max(0, Math.min(toSec.chords.length, toCIdx));
+
+    // Shift destination section's momentary steps up from insertIdx
+    const toUpdated = {};
+    for (let i = 0; i < toSec.chords.length; i++) {
+      const oldKey = `${toSec.id}:${i}`;
+      if (this.state.momentaryChordSteps[oldKey]) {
+        const destIdx = i >= insertIdx ? i + 1 : i;
+        toUpdated[`${toSec.id}:${destIdx}`] = this.state.momentaryChordSteps[oldKey];
+      }
+    }
+    this.clearSectionMomentarySteps(toSec.id);
+    Object.assign(this.state.momentaryChordSteps, toUpdated);
+
+    toSec.chords.splice(insertIdx, 0, moved);
+    if (movedSteps) {
+      this.state.momentaryChordSteps[`${toSec.id}:${insertIdx}`] = movedSteps;
+    }
+
+    // Remap editingKey / editingTabKey cleanly
+    ['editingKey', 'editingTabKey'].forEach((prop) => {
+      const k = this.state[prop];
+      if (!k) return;
+      if (k.secId === fromSec.id && k.cIdx === fromCIdx) {
+        this.state[prop] = { sIdx: toSIdx, cIdx: insertIdx, secId: toSec.id };
+      } else {
+        if (k.secId === fromSec.id && k.cIdx > fromCIdx) k.cIdx -= 1;
+        if (k.secId === toSec.id && k.cIdx >= insertIdx) k.cIdx += 1;
+      }
+    });
+
+    return true;
+  },
+
   getUniformSectionSteps(sec) {
     const chordIndices = sec.chords
       .map((item, idx) => (item && item.kind !== 'tab' ? idx : -1))
@@ -193,10 +298,10 @@ export const ModComposer = {
         const key = `${sIdx}:${cIdx}`;
         const isNow = this.state.activeChordKey === key;
         if (item.kind === 'tab') {
-          return `<span class="summary-chord-tag summary-tab-tag ${isNow ? 'playing' : ''}" data-sum-key="${key}">TAB: ${item.title || 'Tab'}</span>`;
+          return `<span class="summary-chord-tag summary-tab-tag ${isNow ? 'playing' : ''}" data-sum-key="${key}">TAB: ${escapeHtml(item.title || 'Tab')}</span>`;
         }
         const nm = Theory.getChordDisplayName(item.rootPc, item.type);
-        return `<span class="summary-chord-tag ${isNow ? 'playing' : ''}" data-sum-key="${key}">${nm}</span>`;
+        return `<span class="summary-chord-tag ${isNow ? 'playing' : ''}" data-sum-key="${key}">${escapeHtml(nm)}</span>`;
       })
       .join('');
 
@@ -219,7 +324,8 @@ export const ModComposer = {
   getChordShape(ch, tuning) {
     const pool = ChordEngine.getVoicings(ch.rootPc, ch.type, tuning);
     if (!pool.length) {
-      const fallback = ChordEngine.getVoicings(ch.rootPc, ch.type.startsWith('m') ? 'min' : 'maj', tuning);
+      const fallbackType = /^(m(?!aj)|min|dim)/i.test(ch.type || '') ? 'min' : 'maj';
+      const fallback = ChordEngine.getVoicings(ch.rootPc, fallbackType, tuning);
       return { voicing: fallback[0] || null, pool: fallback, safeIdx: 0 };
     }
     const idx = Number.isInteger(ch.shapeIdx) ? ch.shapeIdx : 0;
@@ -409,16 +515,17 @@ export const ModComposer = {
     this.state.activeBeat = -1;
     this.state.activeStep = -1;
     this.state.activeTabCol = -1;
-    if (container) {
-      container.querySelectorAll('.composer-chord-card, .stage-chord-card, .stage-tab-row, .summary-chord-tag').forEach((el) => el.classList.remove('playing'));
-      container.querySelectorAll('.composer-sec-card').forEach((el) => el.classList.remove('playing-section'));
-      container.querySelectorAll('.beat-dot').forEach((d) => d.classList.remove('on'));
-      container.querySelectorAll('.mini-strum-cell, .tab-prev-cell, .stage-tab-note, .tab-col-hdr, .tab-cell-input').forEach((c) => c.classList.remove('is-now'));
-      container.querySelectorAll('[data-rep-status]').forEach((el) => { el.hidden = true; });
-      highlightStrumStep(container, 'comp-pb', -1);
-      const b = container.querySelector('#comp-play-song');
+    const target = container || this._lastContainer;
+    if (target) {
+      target.querySelectorAll('.composer-chord-card, .stage-chord-card, .stage-tab-row, .summary-chord-tag').forEach((el) => el.classList.remove('playing'));
+      target.querySelectorAll('.composer-sec-card').forEach((el) => el.classList.remove('playing-section'));
+      target.querySelectorAll('.beat-dot').forEach((d) => d.classList.remove('on'));
+      target.querySelectorAll('.mini-strum-cell, .strum-edit-btn, .tab-prev-cell, .stage-tab-note, .tab-col-hdr, .tab-cell-input').forEach((c) => c.classList.remove('is-now'));
+      target.querySelectorAll('[data-rep-status]').forEach((el) => { el.hidden = true; });
+      highlightStrumStep(target, 'comp-pb', -1);
+      const b = target.querySelector('#comp-play-song');
       if (b) b.innerHTML = `${icon('play', 14)}<span>Tocar Música</span>`;
-      const sb = container.querySelector('#stage-comp-play');
+      const sb = target.querySelector('#stage-comp-play');
       if (sb) sb.innerHTML = `${icon('play', 14)}<span>Tocar Música</span>`;
     }
   },
@@ -433,11 +540,17 @@ export const ModComposer = {
     const openMidi = tuning.midi[strCount - 1 - vStr];
     if (openMidi === undefined) return;
     const fretNum = Number(note.fret);
+    if (!Number.isFinite(fretNum) || fretNum < 0) return;
+    const optNum = (v) => (v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v)) ? Number(v) : null);
     let bendSemitones = null;
-    if (note.tech === 'b' && Number.isFinite(Number(note.bendTo))) bendSemitones = Math.max(0.5, Number(note.bendTo) - fretNum);
-    else if (note.tech === 'r' && Number.isFinite(Number(note.bendFrom))) bendSemitones = Math.max(0.5, Number(note.bendFrom) - fretNum);
-    const slideSemitones = Number.isFinite(Number(note.slideFrom)) ? Math.abs(fretNum - Number(note.slideFrom)) : null;
-    const trillSemitones = Number.isFinite(Number(note.trillTo)) ? Math.max(1, Math.abs(Number(note.trillTo) - fretNum)) : 2;
+    const bendTo = optNum(note.bendTo);
+    const bendFrom = optNum(note.bendFrom);
+    if (note.tech === 'b' && bendTo !== null) bendSemitones = Math.max(0.5, bendTo - fretNum);
+    else if (note.tech === 'r' && bendFrom !== null) bendSemitones = Math.max(0.5, bendFrom - fretNum);
+    const slideFrom = optNum(note.slideFrom);
+    const slideSemitones = slideFrom !== null ? Math.abs(fretNum - slideFrom) : null;
+    const trillTo = optNum(note.trillTo);
+    const trillSemitones = trillTo !== null ? Math.max(1, Math.abs(trillTo - fretNum)) : 2;
     AudioEngine.playNote(openMidi + fretNum, 0.75, 0, 0.85, {
       palmMute: note.tech === 'pm',
       legato: note.tech === 'h' || note.tech === 'p' || note.tech === 't' || note.tech === 'r' || note.entry === 'h' || note.entry === 'p' || note.entry === 't',
@@ -451,14 +564,64 @@ export const ModComposer = {
     });
   },
 
+  createDefaultSong() {
+    return {
+      id: `song_${Date.now()}`,
+      title: `Composição #${(this.state.songs?.length || 0) + 1}`,
+      keyPc: 0,
+      bpm: RhythmEngine.bpm || 110,
+      updatedAt: Date.now(),
+      sections: [
+        { id: `sec_${Date.now()}_1`, type: 'Verso', repeats: 2, scaleId: 'major', scaleRootPc: 0, chords: [{ rootPc: 0, type: 'maj', beats: 4, shapeIdx: 0 }, { rootPc: 7, type: 'maj', beats: 4, shapeIdx: 0 }], notes: '' },
+        { id: `sec_${Date.now()}_2`, type: 'Refrão', repeats: 2, scaleId: 'pentatonic_major', scaleRootPc: 0, chords: [{ rootPc: 5, type: 'maj', beats: 4, shapeIdx: 0 }, { rootPc: 7, type: 'maj', beats: 4, shapeIdx: 0 }], notes: '' },
+      ],
+    };
+  },
+
   render(container, app) {
+    this._lastContainer = container;
     if (this._cleanupTabRecorder) {
       this._cleanupTabRecorder();
       this._cleanupTabRecorder = null;
     }
+    if (this._stageA11yCleanup) {
+      this._stageA11yCleanup();
+      this._stageA11yCleanup = null;
+    }
     this.ensureLoaded();
     const song = this.getActiveSong();
     const tuning = Theory.getTuning();
+
+    if (!song) {
+      container.innerHTML = `
+        <div class="module-header">
+          <div>
+            <h2 class="module-title">Compositor de Músicas</h2>
+            <p class="module-subtitle">Combine acordes (com batidas e durações customizáveis) e tablaturas editáveis.</p>
+          </div>
+          <div class="action-bar stable-actions">
+            <button type="button" id="comp-new-song" class="btn btn-primary btn-sm">${icon('plus', 14)} Nova Música</button>
+          </div>
+        </div>
+        <section class="card empty-state">
+          <h3>Nenhuma música cadastrada</h3>
+          <p class="muted-text">Crie sua primeira composição ou importe uma progressão pronta para começar.</p>
+          <button type="button" id="comp-empty-new-song" class="btn btn-primary" style="margin-top:12px;">${icon('plus', 14)} Criar Primeira Música</button>
+        </section>
+      `;
+      const createFirst = () => {
+        const newSong = this.createDefaultSong();
+        this.state.songs.unshift(newSong);
+        this.state.activeSongId = newSong.id;
+        this.save();
+        app.toast('Nova música criada!');
+        this.render(container, app);
+      };
+      container.querySelector('#comp-new-song')?.addEventListener('click', createFirst);
+      container.querySelector('#comp-empty-new-song')?.addEventListener('click', createFirst);
+      return;
+    }
+
     const effBpm = this.getEffectiveBpm(song);
     const effCadence = this.getEffectiveCadenceId();
     const hasCustomCadences = Object.keys(this.state.momentaryChordSteps).length > 0;
@@ -471,10 +634,10 @@ export const ModComposer = {
           <p class="module-subtitle">Combine acordes (com batidas e durações customizáveis) e tablaturas editáveis; copie, corte e cole itens entre sessões.</p>
         </div>
         <div class="action-bar stable-actions">
-          <button id="comp-play-song" class="btn btn-primary btn-play-toggle">${icon(this.state.isPlaying ? 'stop' : 'play', 14)}<span>${this.state.isPlaying ? 'Parar' : 'Tocar Música'}</span></button>
-          <button id="comp-stage-btn" class="btn btn-ghost btn-sm">${icon('maximize', 14)} Modo Palco</button>
-          <button id="comp-new-song" class="btn btn-secondary btn-sm">${icon('plus', 14)} Nova Música</button>
-          <button id="comp-export-pdf" class="btn btn-ghost btn-sm">${icon('fileText', 14)} PDF</button>
+          <button type="button" id="comp-play-song" class="btn btn-primary btn-play-toggle">${icon(this.state.isPlaying ? 'stop' : 'play', 14)}<span>${this.state.isPlaying ? 'Parar' : 'Tocar Música'}</span></button>
+          <button type="button" id="comp-stage-btn" class="btn btn-ghost btn-sm">${icon('maximize', 14)} Modo Palco</button>
+          <button type="button" id="comp-new-song" class="btn btn-secondary btn-sm">${icon('plus', 14)} Nova Música</button>
+          <button type="button" id="comp-export-pdf" class="btn btn-ghost btn-sm">${icon('fileText', 14)} PDF</button>
         </div>
       </div>
 
@@ -482,23 +645,23 @@ export const ModComposer = {
       <section class="card">
         <div class="composer-top-bar">
           <div class="inline-control">
-            <label class="field-label">Música</label>
+            <label class="field-label" for="comp-song-select">Música</label>
             <select id="comp-song-select" class="select-control select-sm">
-              ${this.state.songs.map((s) => `<option value="${s.id}" ${s.id === song.id ? 'selected' : ''}>${s.title}</option>`).join('')}
+              ${this.state.songs.map((s) => `<option value="${escapeHtml(s.id)}" ${s.id === song.id ? 'selected' : ''}>${escapeHtml(s.title)}</option>`).join('')}
             </select>
           </div>
           <div class="inline-control" style="flex:1;min-width:180px;">
-            <label class="field-label">Título</label>
-            <input type="text" id="comp-song-title" class="input-control input-sm" value="${song.title}">
+            <label class="field-label" for="comp-song-title">Título</label>
+            <input type="text" id="comp-song-title" class="input-control input-sm" value="${escapeHtml(song.title)}">
           </div>
           <div class="inline-control">
-            <label class="field-label">Tom</label>
+            <label class="field-label" for="comp-song-key">Tom</label>
             <select id="comp-song-key" class="select-control select-sm">
               ${Theory.getAllRoots().map((r) => `<option value="${r.pc}" ${r.pc === song.keyPc ? 'selected' : ''}>${r.label}</option>`).join('')}
             </select>
           </div>
           <div class="inline-control" style="align-self:flex-end;">
-            <button id="comp-del-song" class="btn btn-ghost btn-sm text-red" ${this.state.songs.length <= 1 ? 'disabled' : ''}>${icon('trash', 14)} Excluir</button>
+            <button type="button" id="comp-del-song" class="btn btn-ghost btn-sm text-red">${icon('trash', 14)} Excluir</button>
           </div>
         </div>
 
@@ -515,8 +678,8 @@ export const ModComposer = {
 
         <div class="add-section-bar">
           <span class="field-label" style="margin:0;">Adicionar sessão:</span>
-          ${SECTION_TYPES.map((st) => `<button class="pill-btn pill-xs" data-add-sec="${st}">${icon('plus', 11)} ${st}</button>`).join('')}
-          ${hasCustomCadences ? `<button id="comp-reset-cad" class="btn btn-ghost btn-xs" style="margin-left:auto;">${icon('rotateCcw', 12)} Resetar Batidas Momentâneas</button>` : ''}
+          ${SECTION_TYPES.map((st) => `<button type="button" class="pill-btn pill-xs" data-add-sec="${escapeHtml(st)}">${icon('plus', 11)} ${escapeHtml(st)}</button>`).join('')}
+          ${hasCustomCadences ? `<button type="button" id="comp-reset-cad" class="btn btn-ghost btn-xs" style="margin-left:auto;">${icon('rotateCcw', 12)} Resetar Batidas Momentâneas</button>` : ''}
         </div>
       </section>
 
@@ -530,71 +693,76 @@ export const ModComposer = {
           const isEditingTabThisSec = this.state.editingTabKey && this.state.editingTabKey.secId === sec.id && this.state.editingTabKey.cIdx < sec.chords.length && sec.chords[this.state.editingTabKey.cIdx]?.kind === 'tab';
 
           return `
-            <section class="card composer-sec-card ${this.state.playingSectionId === sec.id ? 'playing-section' : ''}" data-sec-id="${sec.id}">
+            <section class="card composer-sec-card ${this.state.playingSectionId === sec.id ? 'playing-section' : ''}" data-sec-id="${escapeHtml(sec.id)}">
               <!-- Top Section Summary Line -->
               <div class="sec-top-summary-bar">
                 <div class="sec-summary-left">
-                  <span class="sec-badge">${sec.type}</span>
+                  <span class="sec-badge">${escapeHtml(sec.type)}</span>
                   <div class="sec-repeat-control" title="Quantas vezes este trecho se repete">
                     ${icon('repeat', 12)}
-                    <input type="number" class="sec-repeat-input mono-text" data-sidx="${sIdx}" min="1" max="16" value="${reps}" aria-label="Repetições de ${sec.type}">
+                    <input type="number" class="sec-repeat-input mono-text" data-sidx="${sIdx}" min="1" max="16" value="${reps}" aria-label="Repetições de ${escapeHtml(sec.type)}">
                     <span>×</span>
                   </div>
-                  <span class="badge badge-gold" data-rep-status="${sec.id}" ${this.state.activeRepInfo?.secId === sec.id && reps > 1 ? '' : 'hidden'}>
+                  <span class="badge badge-gold" data-rep-status="${escapeHtml(sec.id)}" ${this.state.activeRepInfo?.secId === sec.id && reps > 1 ? '' : 'hidden'}>
                     ${this.state.activeRepInfo?.secId === sec.id ? `Rep ${this.state.activeRepInfo.rep}/${this.state.activeRepInfo.totalReps}` : ''}
                   </span>
                   ${this.renderSectionSummaryHTML(sec, sIdx)}
                 </div>
                 <div class="action-bar">
-                  <button class="btn btn-primary btn-xs sec-play" data-sidx="${sIdx}">${icon('play', 12)} Tocar (${reps}×)</button>
-                  <button class="btn btn-ghost btn-icon-xs text-red sec-del" data-sidx="${sIdx}" aria-label="Remover sessão">${icon('trash', 13)}</button>
+                  <button type="button" class="btn btn-primary btn-xs sec-play" data-sidx="${sIdx}">${icon('play', 12)} Tocar (${reps}×)</button>
+                  <button type="button" class="btn btn-ghost btn-icon-xs text-red sec-del" data-sidx="${sIdx}" aria-label="Remover sessão ${escapeHtml(sec.type)}">${icon('trash', 13)}</button>
                 </div>
               </div>
 
               <!-- Section Settings Row -->
               <div class="sec-meta-row">
                 <select class="select-control select-xs sec-type-sel" data-sidx="${sIdx}" aria-label="Tipo de sessão">
-                  ${SECTION_TYPES.map((t) => `<option value="${t}" ${t === sec.type ? 'selected' : ''}>${t}</option>`).join('')}
+                  ${SECTION_TYPES.map((t) => `<option value="${escapeHtml(t)}" ${t === sec.type ? 'selected' : ''}>${escapeHtml(t)}</option>`).join('')}
                 </select>
                 <span class="muted-text small">Escala sugerida:</span>
-                <select class="select-control select-xs sec-scale-root" data-sidx="${sIdx}">
+                <select class="select-control select-xs sec-scale-root" data-sidx="${sIdx}" aria-label="Tônica da escala sugerida">
                   ${Theory.getAllRoots().map((r) => `<option value="${r.pc}" ${r.pc === sec.scaleRootPc ? 'selected' : ''}>${r.short || r.label}</option>`).join('')}
                 </select>
-                <select class="select-control select-xs sec-scale-id" data-sidx="${sIdx}">
-                  ${Theory.getScales().map((s) => `<option value="${s.id}" ${s.id === sec.scaleId ? 'selected' : ''}>${s.name}</option>`).join('')}
+                <select class="select-control select-xs sec-scale-id" data-sidx="${sIdx}" aria-label="Escala sugerida">
+                  ${Theory.getScales().map((s) => `<option value="${escapeHtml(s.id)}" ${s.id === sec.scaleId ? 'selected' : ''}>${escapeHtml(s.name)}</option>`).join('')}
                 </select>
-                <button class="btn btn-ghost btn-xs sec-open-scale" data-r="${sec.scaleRootPc}" data-sc="${sec.scaleId}">Ver Escala ${icon('arrowRight', 12)}</button>
+                <button type="button" class="btn btn-ghost btn-xs sec-open-scale" data-r="${sec.scaleRootPc}" data-sc="${escapeHtml(sec.scaleId)}">Ver Escala ${icon('arrowRight', 12)}</button>
               </div>
 
               <!-- Visual Chord & TAB Riff Cards (Flex-Wrap — Zero Overlap!) -->
               <div class="composer-chords-grid" data-sec-grid="${sIdx}">
                 ${sec.chords.map((ch, cIdx) => {
                   const chKey = `${sIdx}:${cIdx}`;
+                  const canMoveLeft = cIdx > 0;
+                  const canMoveRight = cIdx < sec.chords.length - 1;
 
                   // --- TAB / RIFF CARD ---
                   if (ch.kind === 'tab') {
                     const isEditingTab = isEditingTabThisSec && this.state.editingTabKey.cIdx === cIdx;
                     const totalBeats = getTabTotalBeats(ch);
                     const activeCol = this.state.activeChordKey === chKey ? this.state.activeTabCol : -1;
+                    const tabTitle = ch.title || 'Tab';
                     return `
                       <div class="composer-chord-card composer-tab-card ${this.state.activeChordKey === chKey ? 'playing' : ''} ${isEditingTab ? 'editing-cadence' : ''}" draggable="true" data-ch-key="${chKey}" data-sidx="${sIdx}" data-cidx="${cIdx}">
                         <div class="ccard-head">
                           <span class="drag-handle" title="Arraste para reordenar">${icon('grip', 13)}</span>
                           <span class="badge badge-info">TAB</span>
-                          <strong class="ccard-name tab-card-title" title="${ch.title || 'Tab'}">${ch.title || 'Tab'}</strong>
+                          <strong class="ccard-name tab-card-title" title="${escapeHtml(tabTitle)}">${escapeHtml(tabTitle)}</strong>
                           <span class="badge badge-muted">${totalBeats}t</span>
                           <div class="ccard-actions">
-                            <button type="button" class="btn btn-ghost btn-icon-xs sec-copy-item" data-sidx="${sIdx}" data-cidx="${cIdx}" data-sec-id="${sec.id}" title="Copiar tablatura">${icon('copy', 11)}</button>
-                            <button type="button" class="btn btn-ghost btn-icon-xs sec-cut-item" data-sidx="${sIdx}" data-cidx="${cIdx}" data-sec-id="${sec.id}" title="Cortar tablatura">${icon('scissors', 11)}</button>
-                            <button type="button" class="btn btn-ghost btn-icon-xs text-red sec-rm-chord" data-sidx="${sIdx}" data-cidx="${cIdx}" data-sec-id="${sec.id}" title="Remover tablatura">${icon('close', 11)}</button>
+                            <button type="button" class="btn btn-ghost btn-icon-xs sec-move-left" data-sidx="${sIdx}" data-cidx="${cIdx}" ${canMoveLeft ? '' : 'disabled'} aria-label="Mover para esquerda" title="Mover para esquerda">${icon('chevronLeft', 11)}</button>
+                            <button type="button" class="btn btn-ghost btn-icon-xs sec-move-right" data-sidx="${sIdx}" data-cidx="${cIdx}" ${canMoveRight ? '' : 'disabled'} aria-label="Mover para direita" title="Mover para direita">${icon('chevronRight', 11)}</button>
+                            <button type="button" class="btn btn-ghost btn-icon-xs sec-copy-item" data-sidx="${sIdx}" data-cidx="${cIdx}" data-sec-id="${escapeHtml(sec.id)}" aria-label="Copiar tablatura" title="Copiar tablatura">${icon('copy', 11)}</button>
+                            <button type="button" class="btn btn-ghost btn-icon-xs sec-cut-item" data-sidx="${sIdx}" data-cidx="${cIdx}" data-sec-id="${escapeHtml(sec.id)}" aria-label="Cortar tablatura" title="Cortar tablatura">${icon('scissors', 11)}</button>
+                            <button type="button" class="btn btn-ghost btn-icon-xs text-red sec-rm-chord" data-sidx="${sIdx}" data-cidx="${cIdx}" data-sec-id="${escapeHtml(sec.id)}" aria-label="Remover tablatura" title="Remover tablatura">${icon('close', 11)}</button>
                           </div>
                         </div>
 
-                        <div class="ccard-tab-click sec-tab-play" data-sidx="${sIdx}" data-cidx="${cIdx}" title="Clique para ouvir esta tablatura">
+                        <div class="ccard-tab-click sec-tab-play" data-sidx="${sIdx}" data-cidx="${cIdx}" tabindex="0" role="button" aria-label="Ouvir tablatura ${escapeHtml(tabTitle)}" title="Clique para ouvir esta tablatura">
                           ${renderTabCardPreviewHTML(ch, tuning, { activeCol, cardKey: chKey })}
                         </div>
 
-                        <button type="button" class="btn ${isEditingTab ? 'btn-gold-active' : 'btn-secondary'} btn-xs comp-edit-tab" data-sidx="${sIdx}" data-cidx="${cIdx}" data-sec-id="${sec.id}" style="width:100%;margin-top:8px;">
+                        <button type="button" class="btn ${isEditingTab ? 'btn-gold-active' : 'btn-secondary'} btn-xs comp-edit-tab" data-sidx="${sIdx}" data-cidx="${cIdx}" data-sec-id="${escapeHtml(sec.id)}" style="width:100%;margin-top:8px;">
                           ${icon('tab', 12)} ${isEditingTab ? 'Editando Tab' : 'Editar Tab'}
                         </button>
                       </div>
@@ -613,38 +781,40 @@ export const ModComposer = {
                     <div class="composer-chord-card ${this.state.activeChordKey === chKey ? 'playing' : ''} ${isEditingCard ? 'editing-cadence' : ''}" draggable="true" data-ch-key="${chKey}" data-sidx="${sIdx}" data-cidx="${cIdx}">
                       <div class="ccard-head">
                         <span class="drag-handle" title="Arraste para reordenar">${icon('grip', 13)}</span>
-                        <strong class="ccard-name">${name}</strong>
+                        <strong class="ccard-name">${escapeHtml(name)}</strong>
                         <span class="badge ${steps.length !== 8 ? 'badge-gold' : 'badge-muted'}" title="${steps.length} batidas (${beatLabel})">${beatLabel}</span>
                         <div class="ccard-actions">
-                          <button type="button" class="btn btn-ghost btn-icon-xs sec-copy-item" data-sidx="${sIdx}" data-cidx="${cIdx}" data-sec-id="${sec.id}" title="Copiar acorde">${icon('copy', 11)}</button>
-                          <button type="button" class="btn btn-ghost btn-icon-xs sec-cut-item" data-sidx="${sIdx}" data-cidx="${cIdx}" data-sec-id="${sec.id}" title="Cortar acorde">${icon('scissors', 11)}</button>
-                          <button type="button" class="btn btn-ghost btn-icon-xs text-red sec-rm-chord" data-sidx="${sIdx}" data-cidx="${cIdx}" data-sec-id="${sec.id}" title="Remover acorde">${icon('close', 11)}</button>
+                          <button type="button" class="btn btn-ghost btn-icon-xs sec-move-left" data-sidx="${sIdx}" data-cidx="${cIdx}" ${canMoveLeft ? '' : 'disabled'} aria-label="Mover para esquerda" title="Mover para esquerda">${icon('chevronLeft', 11)}</button>
+                          <button type="button" class="btn btn-ghost btn-icon-xs sec-move-right" data-sidx="${sIdx}" data-cidx="${cIdx}" ${canMoveRight ? '' : 'disabled'} aria-label="Mover para direita" title="Mover para direita">${icon('chevronRight', 11)}</button>
+                          <button type="button" class="btn btn-ghost btn-icon-xs sec-copy-item" data-sidx="${sIdx}" data-cidx="${cIdx}" data-sec-id="${escapeHtml(sec.id)}" aria-label="Copiar acorde" title="Copiar acorde">${icon('copy', 11)}</button>
+                          <button type="button" class="btn btn-ghost btn-icon-xs sec-cut-item" data-sidx="${sIdx}" data-cidx="${cIdx}" data-sec-id="${escapeHtml(sec.id)}" aria-label="Cortar acorde" title="Cortar acorde">${icon('scissors', 11)}</button>
+                          <button type="button" class="btn btn-ghost btn-icon-xs text-red sec-rm-chord" data-sidx="${sIdx}" data-cidx="${cIdx}" data-sec-id="${escapeHtml(sec.id)}" aria-label="Remover acorde" title="Remover acorde">${icon('close', 11)}</button>
                         </div>
                       </div>
 
-                      <div class="ccard-diagram sec-chord-play" data-sidx="${sIdx}" data-cidx="${cIdx}" title="Clique para ouvir ${name}">
-                        ${voicing ? renderVerticalChordSVG(voicing, { compact: false }) : `<div class="muted-text small">${name}</div>`}
+                      <div class="ccard-diagram sec-chord-play" data-sidx="${sIdx}" data-cidx="${cIdx}" tabindex="0" role="button" aria-label="Ouvir acorde ${escapeHtml(name)}" title="Clique para ouvir ${escapeHtml(name)}">
+                        ${voicing ? renderVerticalChordSVG(voicing, { compact: false }) : `<div class="muted-text small">${escapeHtml(name)}</div>`}
                       </div>
 
                       <div>
                         ${pool.length > 1 ? `
                           <div class="shape-stepper">
-                            <button class="btn btn-ghost btn-icon-xs comp-sh-prev" data-sidx="${sIdx}" data-cidx="${cIdx}" aria-label="Shape anterior">${icon('chevronLeft', 12)}</button>
+                            <button type="button" class="btn btn-ghost btn-icon-xs comp-sh-prev" data-sidx="${sIdx}" data-cidx="${cIdx}" aria-label="Shape anterior">${icon('chevronLeft', 12)}</button>
                             <span class="stepper-text">Shape ${safeIdx + 1}/${pool.length}</span>
-                            <button class="btn btn-ghost btn-icon-xs comp-sh-next" data-sidx="${sIdx}" data-cidx="${cIdx}" aria-label="Próximo shape">${icon('chevronRight', 12)}</button>
+                            <button type="button" class="btn btn-ghost btn-icon-xs comp-sh-next" data-sidx="${sIdx}" data-cidx="${cIdx}" aria-label="Próximo shape">${icon('chevronRight', 12)}</button>
                           </div>
                         ` : ''}
 
-                        <div class="pchord-shape-label" title="${voicing?.label || ''}">${voicing ? `${voicing.label} · Casas ${voicing.minFret}–${voicing.maxFret}` : ''}</div>
+                        <div class="pchord-shape-label" title="${escapeHtml(voicing?.label || '')}">${voicing ? `${escapeHtml(voicing.label)} · Casas ${voicing.minFret}–${voicing.maxFret}` : ''}</div>
 
-                        <button type="button" class="btn ${isEditingCard || hasCustomBeat ? 'btn-gold-active' : 'btn-ghost'} btn-xs comp-edit-cadence" data-sidx="${sIdx}" data-cidx="${cIdx}" data-sec-id="${sec.id}" style="width:100%;margin-top:6px;">
+                        <button type="button" class="btn ${isEditingCard || hasCustomBeat ? 'btn-gold-active' : 'btn-ghost'} btn-xs comp-edit-cadence" data-sidx="${sIdx}" data-cidx="${cIdx}" data-sec-id="${escapeHtml(sec.id)}" style="width:100%;margin-top:6px;">
                           ${icon('sliders', 12)} ${hasCustomBeat ? 'Batida Custom' : 'Editar Batida'}
                         </button>
                       </div>
                     </div>
                   `;
                 }).join('')}
-                ${sec.chords.length === 0 ? '<div class="muted-text small" style="padding:14px;">Adicione acordes, tablaturas ou cole um item copiado abaixo.</div>' : ''}
+                ${sec.chords.length === 0 ? '<div class="muted-text small" style="padding:14px;">Adicione acordes, tablaturas, arraste um card para cá ou cole um item copiado abaixo.</div>' : ''}
               </div>
 
               <!-- Momentary Per-Chord Cadence Editor (with Variable Beats) -->
@@ -682,35 +852,35 @@ export const ModComposer = {
 
               <!-- Quick Add Chord / Tab / Paste / Progression Bar -->
               <div class="sec-add-controls">
-                <select class="select-control select-xs add-ch-root" data-sidx="${sIdx}">
+                <select class="select-control select-xs add-ch-root" data-sidx="${sIdx}" aria-label="Tônica do novo acorde">
                   ${Theory.getAllRoots().map((r) => `<option value="${r.pc}" ${r.pc === song.keyPc ? 'selected' : ''}>${r.short || r.label}</option>`).join('')}
                 </select>
-                <select class="select-control select-xs add-ch-type" data-sidx="${sIdx}">
-                  ${Theory.getChordTypes().map((ct) => `<option value="${ct.id}">${ct.symbol || 'Maj'} (${ct.name})</option>`).join('')}
+                <select class="select-control select-xs add-ch-type" data-sidx="${sIdx}" aria-label="Tipo do novo acorde">
+                  ${Theory.getChordTypes().map((ct) => `<option value="${escapeHtml(ct.id)}">${escapeHtml(ct.symbol || 'Maj')} (${escapeHtml(ct.name)})</option>`).join('')}
                 </select>
-                <button class="btn btn-secondary btn-xs sec-add-chord-btn" data-sidx="${sIdx}">${icon('plus', 12)} Acorde</button>
+                <button type="button" class="btn btn-secondary btn-xs sec-add-chord-btn" data-sidx="${sIdx}">${icon('plus', 12)} Acorde</button>
 
                 <span class="divider-v"></span>
 
-                <button class="btn btn-secondary btn-xs sec-add-tab-btn" data-sidx="${sIdx}" data-sec-id="${sec.id}" title="Criar nova tablatura vazia neste trecho">${icon('tab', 12)} + Tab</button>
+                <button type="button" class="btn btn-secondary btn-xs sec-add-tab-btn" data-sidx="${sIdx}" data-sec-id="${escapeHtml(sec.id)}" title="Criar nova tablatura vazia neste trecho">${icon('tab', 12)} + Tab</button>
 
                 ${clip ? `
-                  <button class="btn btn-gold-active btn-xs sec-paste-item" data-sidx="${sIdx}" data-sec-id="${sec.id}" title="Colar ${clip.label} em ${sec.type}">
-                    ${icon('clipboard', 12)} Colar ${clip.label}
+                  <button type="button" class="btn btn-gold-active btn-xs sec-paste-item" data-sidx="${sIdx}" data-sec-id="${escapeHtml(sec.id)}" title="Colar ${escapeHtml(clip.label)} em ${escapeHtml(sec.type)}">
+                    ${icon('clipboard', 12)} Colar ${escapeHtml(clip.label)}
                   </button>
                 ` : ''}
 
                 <span class="divider-v"></span>
 
-                <select class="select-control select-xs add-prog-tpl" data-sidx="${sIdx}">
+                <select class="select-control select-xs add-prog-tpl" data-sidx="${sIdx}" aria-label="Importar progressão pronta">
                   <option value="">Importar progressão pronta...</option>
-                  ${Theory.getProgressions().map((p) => `<option value="${p.id}">[${p.genre}] ${p.name}</option>`).join('')}
+                  ${Theory.getProgressions().map((p) => `<option value="${escapeHtml(p.id)}">[${escapeHtml(p.genre)}] ${escapeHtml(p.name)}</option>`).join('')}
                 </select>
-                <button class="btn btn-ghost btn-xs sec-add-prog-btn" data-sidx="${sIdx}">Inserir</button>
+                <button type="button" class="btn btn-ghost btn-xs sec-add-prog-btn" data-sidx="${sIdx}">Inserir</button>
               </div>
 
               <div class="sec-notes-row">
-                <input type="text" class="input-control input-sm sec-notes-input" data-sidx="${sIdx}" placeholder="Notas de arranjo, levada ou dicas de solo (${scRootName} ${sc.name})..." value="${sec.notes || ''}">
+                <input type="text" class="input-control input-sm sec-notes-input" data-sidx="${sIdx}" aria-label="Notas de arranjo da sessão ${escapeHtml(sec.type)}" placeholder="Notas de arranjo, levada ou dicas de solo (${escapeHtml(scRootName)} ${escapeHtml(sc.name)})..." value="${escapeHtml(sec.notes || '')}">
               </div>
             </section>
           `;
@@ -719,21 +889,21 @@ export const ModComposer = {
 
       <!-- Horizontal Stage / Focus Mode Overlay -->
       ${this.state.stageMode ? `
-        <div class="stage-overlay" role="dialog" aria-modal="true" aria-label="Modo Palco — ${song.title}">
+        <div class="stage-overlay" id="comp-stage-overlay" role="dialog" aria-modal="true" aria-label="Modo Palco — ${escapeHtml(song.title)}">
           <div class="stage-header">
             <div>
-              <h2 class="stage-title">${song.title}</h2>
+              <h2 class="stage-title">${escapeHtml(song.title)}</h2>
               <div class="stage-beat-dots">
                 <span class="beat-dot ${this.state.activeBeat === 0 ? 'on' : ''}">1</span>
                 <span class="beat-dot ${this.state.activeBeat === 1 ? 'on' : ''}">2</span>
                 <span class="beat-dot ${this.state.activeBeat === 2 ? 'on' : ''}">3</span>
                 <span class="beat-dot ${this.state.activeBeat === 3 ? 'on' : ''}">4</span>
-                <span class="mono-text muted-text" style="margin-left:10px;">${effBpm} BPM</span>
+                <span id="stage-comp-bpm-label" class="mono-text muted-text" style="margin-left:10px;">${effBpm} BPM</span>
               </div>
             </div>
             <div class="action-bar stable-actions">
-              <button id="stage-comp-play" class="btn btn-primary btn-play-toggle">${icon(this.state.isPlaying ? 'stop' : 'play', 14)}<span>${this.state.isPlaying ? 'Parar' : 'Tocar Música'}</span></button>
-              <button id="stage-comp-close" class="btn btn-ghost">${icon('minimize', 15)} Sair do Palco</button>
+              <button type="button" id="stage-comp-play" class="btn btn-primary btn-play-toggle">${icon(this.state.isPlaying ? 'stop' : 'play', 14)}<span>${this.state.isPlaying ? 'Parar' : 'Tocar Música'}</span></button>
+              <button type="button" id="stage-comp-close" class="btn btn-ghost">${icon('minimize', 15)} Sair do Palco</button>
             </div>
           </div>
 
@@ -743,15 +913,14 @@ export const ModComposer = {
               return `
                 <div class="stage-section-block">
                   <div class="stage-sec-title">
-                    <span class="sec-badge">${sec.type}</span>
+                    <span class="sec-badge">${escapeHtml(sec.type)}</span>
                     <span class="badge badge-info">${reps}×</span>
-                    <span class="badge badge-gold" data-rep-status="${sec.id}" ${this.state.activeRepInfo?.secId === sec.id && reps > 1 ? '' : 'hidden'}>
+                    <span class="badge badge-gold" data-rep-status="${escapeHtml(sec.id)}" ${this.state.activeRepInfo?.secId === sec.id && reps > 1 ? '' : 'hidden'}>
                       ${this.state.activeRepInfo?.secId === sec.id ? `Rep ${this.state.activeRepInfo.rep}/${this.state.activeRepInfo.totalReps}` : ''}
                     </span>
                     ${this.renderSectionSummaryHTML(sec, sIdx)}
                   </div>
                   ${(() => {
-                    // Group consecutive chords into horizontal rows, while each TAB occupies its OWN full-width ASCII row!
                     const rows = [];
                     let chordBuf = [];
                     sec.chords.forEach((ch, cIdx) => {
@@ -776,7 +945,7 @@ export const ModComposer = {
                           <div class="stage-tab-row ${this.state.activeChordKey === chKey ? 'playing' : ''}" data-ch-key="${chKey}">
                             <div class="stage-tab-row-head">
                               <span class="badge badge-info">TAB</span>
-                              <strong class="stage-tab-row-title">${ch.title || 'Tab'}</strong>
+                              <strong class="stage-tab-row-title">${escapeHtml(ch.title || 'Tab')}</strong>
                               <span class="badge badge-muted">${ch.cols?.length || 0} passos · ${getTabTotalBeats(ch)}t</span>
                             </div>
                             ${renderStageAsciiTabHTML(ch, tuning, { activeCol, cardKey: chKey })}
@@ -794,9 +963,9 @@ export const ModComposer = {
                             const beatLabel = Number.isInteger(steps.length / 2) ? `${steps.length / 2}t` : `${(steps.length / 2).toFixed(1)}t`;
                             return `
                               <div class="stage-chord-card ${this.state.activeChordKey === chKey ? 'playing' : ''}" data-ch-key="${chKey}">
-                                <div class="stage-chord-head"><strong class="stage-chord-title-sweep">${name}</strong><span class="badge badge-muted">${beatLabel}</span></div>
+                                <div class="stage-chord-head"><strong class="stage-chord-title-sweep">${escapeHtml(name)}</strong><span class="badge badge-muted">${beatLabel}</span></div>
                                 ${voicing ? renderVerticalChordSVG(voicing, { compact: false }) : ''}
-                                <div class="small muted-text" style="margin-bottom:6px;">${voicing?.label || ''}</div>
+                                <div class="small muted-text" style="margin-bottom:6px;">${escapeHtml(voicing?.label || '')}</div>
                                 ${renderStageCadenceBoxHTML(steps, { activeStep, cardKey: chKey })}
                               </div>
                             `;
@@ -817,24 +986,46 @@ export const ModComposer = {
   },
 
   bindEvents(container, app, song, tuning) {
+    const syncAllBpmInputs = (clean) => {
+      const r1 = container.querySelector('#comp-pb-bpm-range');
+      const n1 = container.querySelector('#comp-pb-bpm');
+      const r2 = container.querySelector('.ce-bpm-range');
+      const n2 = container.querySelector('.ce-bpm-num');
+      const st = container.querySelector('#stage-comp-bpm-label');
+      if (r1) r1.value = clean;
+      if (n1) n1.value = clean;
+      if (r2) r2.value = clean;
+      if (n2) n2.value = clean;
+      if (st) st.textContent = `${clean} BPM`;
+    };
+
     bindPlaybackControls(container, {
       mode: 'chord',
       idPrefix: 'comp-pb',
       momentaryOnly: true,
-      onBpmChange: (bpm) => { this.state.momentaryBpm = bpm; },
+      onBpmChange: (bpm) => {
+        this.state.momentaryBpm = bpm;
+        syncAllBpmInputs(bpm);
+      },
       onCadenceChange: (cadId) => {
         this.state.momentaryCadenceId = cadId;
+        if (this.state.isPlaying) this.stopPlayback(container);
         this.render(container, app);
       },
     });
 
-    container.querySelector('#comp-song-select')?.addEventListener('change', (e) => {
-      this.stopPlayback(container);
-      this.state.activeSongId = e.target.value;
+    const resetSongTempState = () => {
       this.state.momentaryChordSteps = {};
       this.state.momentaryBpm = null;
       this.state.editingKey = null;
       this.state.editingTabKey = null;
+      this.state.activeChordKey = null;
+    };
+
+    container.querySelector('#comp-song-select')?.addEventListener('change', (e) => {
+      this.stopPlayback(container);
+      this.state.activeSongId = e.target.value;
+      resetSongTempState();
       this.render(container, app);
     });
 
@@ -858,17 +1049,8 @@ export const ModComposer = {
 
     container.querySelector('#comp-new-song')?.addEventListener('click', () => {
       this.stopPlayback(container);
-      const newSong = {
-        id: `song_${Date.now()}`,
-        title: `Composição #${this.state.songs.length + 1}`,
-        keyPc: 0,
-        bpm: RhythmEngine.bpm || 110,
-        updatedAt: Date.now(),
-        sections: [
-          { id: `sec_${Date.now()}_1`, type: 'Verso', repeats: 2, scaleId: 'major', scaleRootPc: 0, chords: [{ rootPc: 0, type: 'maj', beats: 4, shapeIdx: 0 }, { rootPc: 7, type: 'maj', beats: 4, shapeIdx: 0 }], notes: '' },
-          { id: `sec_${Date.now()}_2`, type: 'Refrão', repeats: 2, scaleId: 'pentatonic_major', scaleRootPc: 0, chords: [{ rootPc: 5, type: 'maj', beats: 4, shapeIdx: 0 }, { rootPc: 7, type: 'maj', beats: 4, shapeIdx: 0 }], notes: '' },
-        ],
-      };
+      resetSongTempState();
+      const newSong = this.createDefaultSong();
       this.state.songs.unshift(newSong);
       this.state.activeSongId = newSong.id;
       this.save();
@@ -877,10 +1059,11 @@ export const ModComposer = {
     });
 
     container.querySelector('#comp-del-song')?.addEventListener('click', () => {
-      if (this.state.songs.length <= 1) return;
+      if (!window.confirm(`Excluir a música "${song.title}"? Esta ação não pode ser desfeita.`)) return;
       this.stopPlayback(container);
+      resetSongTempState();
       this.state.songs = this.state.songs.filter((s) => s.id !== song.id);
-      this.state.activeSongId = this.state.songs[0].id;
+      this.state.activeSongId = this.state.songs[0]?.id || null;
       this.save();
       app.toast('Música removida.');
       this.render(container, app);
@@ -916,16 +1099,42 @@ export const ModComposer = {
       sel.addEventListener('change', (e) => { song.sections[Number(sel.dataset.sidx)].type = e.target.value; this.save(); this.render(container, app); });
     });
     container.querySelectorAll('.sec-scale-root').forEach((sel) => {
-      sel.addEventListener('change', (e) => { song.sections[Number(sel.dataset.sidx)].scaleRootPc = Number(e.target.value); this.save(); });
+      sel.addEventListener('change', (e) => {
+        const sIdx = Number(sel.dataset.sidx);
+        const val = Number(e.target.value);
+        song.sections[sIdx].scaleRootPc = val;
+        const openBtn = sel.closest('.sec-meta-row')?.querySelector('.sec-open-scale');
+        if (openBtn) openBtn.dataset.r = String(val);
+        this.save();
+      });
     });
     container.querySelectorAll('.sec-scale-id').forEach((sel) => {
-      sel.addEventListener('change', (e) => { song.sections[Number(sel.dataset.sidx)].scaleId = e.target.value; this.save(); });
+      sel.addEventListener('change', (e) => {
+        const sIdx = Number(sel.dataset.sidx);
+        const val = e.target.value;
+        song.sections[sIdx].scaleId = val;
+        const openBtn = sel.closest('.sec-meta-row')?.querySelector('.sec-open-scale');
+        if (openBtn) openBtn.dataset.sc = val;
+        this.save();
+      });
     });
     container.querySelectorAll('.sec-open-scale').forEach((btn) => {
       btn.addEventListener('click', () => app.navigate('scales', { rootPc: Number(btn.dataset.r), scaleId: btn.dataset.sc }));
     });
     container.querySelectorAll('.sec-del').forEach((btn) => {
-      btn.addEventListener('click', () => { song.sections.splice(Number(btn.dataset.sidx), 1); this.save(); this.render(container, app); });
+      btn.addEventListener('click', () => {
+        const sIdx = Number(btn.dataset.sidx);
+        const sec = song.sections[sIdx];
+        if (!sec) return;
+        if (!window.confirm(`Remover a sessão "${sec.type}" (${sec.chords.length} itens)?`)) return;
+        if (this.state.isPlaying) this.stopPlayback(container);
+        this.clearSectionMomentarySteps(sec.id);
+        if (this.state.editingKey?.secId === sec.id) this.state.editingKey = null;
+        if (this.state.editingTabKey?.secId === sec.id) this.state.editingTabKey = null;
+        song.sections.splice(sIdx, 1);
+        this.save();
+        this.render(container, app);
+      });
     });
 
     container.querySelectorAll('.sec-add-chord-btn').forEach((btn) => {
@@ -1003,10 +1212,10 @@ export const ModComposer = {
           customSteps,
           label,
         };
+        if (this.state.isPlaying) this.stopPlayback(container);
         sec.chords.splice(cIdx, 1);
         this.shiftMomentaryStepsOnRemove(secId, cIdx, sec.chords.length);
-        if (this.state.editingKey?.secId === secId && this.state.editingKey?.cIdx === cIdx) this.state.editingKey = null;
-        if (this.state.editingTabKey?.secId === secId && this.state.editingTabKey?.cIdx === cIdx) this.state.editingTabKey = null;
+        this.adjustEditingKeyOnRemove(secId, cIdx);
         this.save();
         app.toast(`${label} cortado! Clique em "Colar" na sessão desejada.`);
         this.render(container, app);
@@ -1059,16 +1268,48 @@ export const ModComposer = {
     container.querySelectorAll('.sec-rm-chord').forEach((btn) => {
       btn.addEventListener('click', (e) => {
         e.stopPropagation();
+        if (this.state.isPlaying) this.stopPlayback(container);
         const sIdx = Number(btn.dataset.sidx);
         const cIdx = Number(btn.dataset.cidx);
         const secId = btn.dataset.secId;
         const sec = song.sections[sIdx];
+        if (!sec) return;
         sec.chords.splice(cIdx, 1);
-        if (secId) this.shiftMomentaryStepsOnRemove(secId, cIdx, sec.chords.length);
-        if (this.state.editingKey?.sIdx === sIdx && this.state.editingKey?.cIdx === cIdx) this.state.editingKey = null;
-        if (this.state.editingTabKey?.sIdx === sIdx && this.state.editingTabKey?.cIdx === cIdx) this.state.editingTabKey = null;
+        if (secId) {
+          this.shiftMomentaryStepsOnRemove(secId, cIdx, sec.chords.length);
+          this.adjustEditingKeyOnRemove(secId, cIdx);
+        }
         this.save();
         this.render(container, app);
+      });
+    });
+
+    container.querySelectorAll('.sec-move-left').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const sIdx = Number(btn.dataset.sidx);
+        const cIdx = Number(btn.dataset.cidx);
+        if (cIdx <= 0) return;
+        if (this.state.isPlaying) this.stopPlayback(container);
+        if (this.moveSongItem(song, sIdx, cIdx, sIdx, cIdx - 1)) {
+          this.save();
+          this.render(container, app);
+        }
+      });
+    });
+
+    container.querySelectorAll('.sec-move-right').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const sIdx = Number(btn.dataset.sidx);
+        const cIdx = Number(btn.dataset.cidx);
+        const sec = song.sections[sIdx];
+        if (!sec || cIdx >= sec.chords.length - 1) return;
+        if (this.state.isPlaying) this.stopPlayback(container);
+        if (this.moveSongItem(song, sIdx, cIdx, sIdx, cIdx + 1)) {
+          this.save();
+          this.render(container, app);
+        }
       });
     });
 
@@ -1098,43 +1339,60 @@ export const ModComposer = {
       });
     });
 
+    const previewComposerChord = (el) => {
+      const sIdx = Number(el.dataset.sidx);
+      const cIdx = Number(el.dataset.cidx);
+      const sec = song.sections[sIdx];
+      const ch = sec?.chords[cIdx];
+      if (!ch || ch.kind === 'tab') return;
+      if (this.state.isPlaying) this.stopPlayback(container);
+      const { voicing } = this.getChordShape(ch, tuning);
+      if (voicing) {
+        AudioEngine.playChordWithCadence(voicing.stringNotes.filter((n) => !n.muted).map((n) => n.midi), {
+          bpm: this.getEffectiveBpm(song),
+          customSteps: this.getStepsForComposerChord(sec.id, cIdx),
+          loop: false,
+        });
+      }
+    };
     container.querySelectorAll('.sec-chord-play').forEach((el) => {
-      el.addEventListener('click', () => {
-        const sIdx = Number(el.dataset.sidx);
-        const cIdx = Number(el.dataset.cidx);
-        const sec = song.sections[sIdx];
-        const ch = sec.chords[cIdx];
-        const { voicing } = this.getChordShape(ch, tuning);
-        if (voicing) {
-          AudioEngine.playChordWithCadence(voicing.stringNotes.filter((n) => !n.muted).map((n) => n.midi), {
-            bpm: this.getEffectiveBpm(song),
-            customSteps: this.getStepsForComposerChord(sec.id, cIdx),
-            loop: false,
-          });
+      el.addEventListener('click', () => previewComposerChord(el));
+      el.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          previewComposerChord(el);
         }
       });
     });
 
+    const previewComposerTab = (el) => {
+      const sIdx = Number(el.dataset.sidx);
+      const cIdx = Number(el.dataset.cidx);
+      const tab = song.sections[sIdx]?.chords[cIdx];
+      if (!tab || tab.kind !== 'tab') return;
+      if (this.state.isPlaying) this.stopPlayback(container);
+      const chKey = `${sIdx}:${cIdx}`;
+      AudioEngine.playTab(tab, {
+        bpm: this.getEffectiveBpm(song),
+        tuning,
+        loop: false,
+        onCol: (colIdx) => {
+          container.querySelectorAll(`.tab-visual-preview[data-tab-card-key="${chKey}"] .tab-prev-cell`).forEach((c) => {
+            c.classList.toggle('is-now', Number(c.dataset.tcol) === colIdx);
+          });
+        },
+        onEnd: () => {
+          container.querySelectorAll(`.tab-visual-preview[data-tab-card-key="${chKey}"] .tab-prev-cell`).forEach((c) => c.classList.remove('is-now'));
+        },
+      });
+    };
     container.querySelectorAll('.sec-tab-play').forEach((el) => {
-      el.addEventListener('click', () => {
-        const sIdx = Number(el.dataset.sidx);
-        const cIdx = Number(el.dataset.cidx);
-        const tab = song.sections[sIdx]?.chords[cIdx];
-        if (!tab || tab.kind !== 'tab') return;
-        const chKey = `${sIdx}:${cIdx}`;
-        AudioEngine.playTab(tab, {
-          bpm: this.getEffectiveBpm(song),
-          tuning,
-          loop: false,
-          onCol: (colIdx) => {
-            container.querySelectorAll(`.tab-visual-preview[data-tab-card-key="${chKey}"] .tab-prev-cell`).forEach((c) => {
-              c.classList.toggle('is-now', Number(c.dataset.tcol) === colIdx);
-            });
-          },
-          onEnd: () => {
-            container.querySelectorAll(`.tab-visual-preview[data-tab-card-key="${chKey}"] .tab-prev-cell`).forEach((c) => c.classList.remove('is-now'));
-          },
-        });
+      el.addEventListener('click', () => previewComposerTab(el));
+      el.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          previewComposerTab(el);
+        }
       });
     });
 
@@ -1175,8 +1433,10 @@ export const ModComposer = {
 
     // --- Bind Per-Chord Cadence Editor (including Variable Beats +/-) ---
     if (this.state.editingKey) {
-      const { sIdx, cIdx, secId } = this.state.editingKey;
-      const editor = container.querySelector(`#comp-cadence-editor-${sIdx}`);
+      const { cIdx, secId } = this.state.editingKey;
+      const sIdx = song.sections.findIndex((s) => s.id === secId);
+      if (sIdx >= 0) this.state.editingKey.sIdx = sIdx;
+      const editor = sIdx >= 0 ? container.querySelector(`#comp-cadence-editor-${sIdx}`) : null;
       if (editor) {
         editor.querySelectorAll('[data-ce-step]').forEach((btn) => {
           btn.addEventListener('click', () => {
@@ -1206,16 +1466,10 @@ export const ModComposer = {
         });
 
         const syncBpm = (val) => {
-          const clean = Math.max(40, Math.min(220, Math.round(Number(val) || 100)));
+          const num = Number(val);
+          const clean = Number.isFinite(num) ? Math.max(40, Math.min(220, Math.round(num))) : 100;
           this.state.momentaryBpm = clean;
-          const r1 = container.querySelector('#comp-pb-bpm-range');
-          const n1 = container.querySelector('#comp-pb-bpm');
-          const r2 = editor.querySelector('.ce-bpm-range');
-          const n2 = editor.querySelector('.ce-bpm-num');
-          if (r1) r1.value = clean;
-          if (n1) n1.value = clean;
-          if (r2) r2.value = clean;
-          if (n2) n2.value = clean;
+          syncAllBpmInputs(clean);
         };
         editor.querySelector('.ce-bpm-range')?.addEventListener('input', (e) => syncBpm(e.target.value));
         editor.querySelector('.ce-bpm-num')?.addEventListener('change', (e) => syncBpm(e.target.value));
@@ -1225,6 +1479,7 @@ export const ModComposer = {
           if (!ch || ch.kind === 'tab') return;
           const { voicing } = this.getChordShape(ch, tuning);
           if (!voicing) return;
+          if (this.state.isPlaying) this.stopPlayback(container);
           AudioEngine.playChordWithCadence(voicing.stringNotes.filter((n) => !n.muted).map((n) => n.midi), {
             bpm: this.getEffectiveBpm(song),
             customSteps: this.getStepsForComposerChord(secId, cIdx),
@@ -1261,9 +1516,11 @@ export const ModComposer = {
 
     // --- Bind Interactive TAB Editor (Direct Typing + Header Durations + Range Copy/Cut/Paste + Live ASCII) ---
     if (this.state.editingTabKey) {
-      const { sIdx, cIdx } = this.state.editingTabKey;
-      const tab = song.sections[sIdx]?.chords[cIdx];
-      const editor = container.querySelector(`#comp-tab-editor-${sIdx}`);
+      const { cIdx, secId } = this.state.editingTabKey;
+      const sIdx = song.sections.findIndex((s) => s.id === secId);
+      if (sIdx >= 0) this.state.editingTabKey.sIdx = sIdx;
+      const tab = sIdx >= 0 ? song.sections[sIdx]?.chords[cIdx] : null;
+      const editor = sIdx >= 0 ? container.querySelector(`#comp-tab-editor-${sIdx}`) : null;
       if (editor && tab && tab.kind === 'tab') {
         const labels = getTabStringLabels(tuning);
         const chKey = `${sIdx}:${cIdx}`;
@@ -1314,6 +1571,7 @@ export const ModComposer = {
         });
 
         editor.querySelector('.te-play')?.addEventListener('click', () => {
+          if (this.state.isPlaying) this.stopPlayback(container);
           AudioEngine.playTab(tab, {
             bpm: this.getEffectiveBpm(song),
             tuning,
@@ -1333,6 +1591,7 @@ export const ModComposer = {
         editor.querySelector('.te-template-sel')?.addEventListener('change', (e) => {
           const tpl = TAB_TEMPLATES.find((t) => t.id === e.target.value);
           if (!tpl) return;
+          if (this.state.isPlaying) this.stopPlayback(container);
           tab.title = tpl.name;
           tab.cols = tpl.cols.map((c) => ({ dur: c.dur, notes: JSON.parse(JSON.stringify(c.notes)) }));
           this.state.tabSelectedCell = { sIdx: 0, colIdx: 0 };
@@ -1390,6 +1649,7 @@ export const ModComposer = {
         });
 
         editor.querySelector('.te-clear-all')?.addEventListener('click', () => {
+          if (!window.confirm(`Limpar todos os passos da tablatura "${tab.title || 'Tab'}"?`)) return;
           tab.cols = Array.from({ length: 8 }, () => ({ dur: 0.5, notes: {} }));
           this.state.tabSelectedCell = { sIdx: 0, colIdx: 0 };
           this.state.tabRangeStart = 1;
@@ -1404,6 +1664,7 @@ export const ModComposer = {
         // - Hold Ctrl + Press/Hold Mouse: plays & records the step's sounding duration (dur)
         // - Release Mouse (while still holding Ctrl): measures the interval (gap) until the next click or Ctrl release
         // - Next Click (while still holding Ctrl): commits the interval (gap) on the previous step and starts recording the next step
+        const optNum = (v) => (v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v)) ? Number(v) : null);
         const playColNotesPreview = (colIdx, holdDurationSec = 4.0) => {
           const col = tab.cols[colIdx];
           if (!col || !col.notes) return { voices: [], byString: new Map(), strings: [] };
@@ -1424,10 +1685,14 @@ export const ModComposer = {
             const fretNum = Number(n.fret);
             if (!Number.isFinite(fretNum) || fretNum < 0) return;
             let bendSemitones = null;
-            if (n.tech === 'b' && Number.isFinite(Number(n.bendTo))) bendSemitones = Math.max(0.5, Number(n.bendTo) - fretNum);
-            else if (n.tech === 'r' && Number.isFinite(Number(n.bendFrom))) bendSemitones = Math.max(0.5, Number(n.bendFrom) - fretNum);
-            const slideSemitones = Number.isFinite(Number(n.slideFrom)) ? Math.abs(fretNum - Number(n.slideFrom)) : null;
-            const trillSemitones = Number.isFinite(Number(n.trillTo)) ? Math.max(1, Math.abs(Number(n.trillTo) - fretNum)) : 2;
+            const bendTo = optNum(n.bendTo);
+            const bendFrom = optNum(n.bendFrom);
+            if (n.tech === 'b' && bendTo !== null) bendSemitones = Math.max(0.5, bendTo - fretNum);
+            else if (n.tech === 'r' && bendFrom !== null) bendSemitones = Math.max(0.5, bendFrom - fretNum);
+            const slideFrom = optNum(n.slideFrom);
+            const slideSemitones = slideFrom !== null ? Math.abs(fretNum - slideFrom) : null;
+            const trillTo = optNum(n.trillTo);
+            const trillSemitones = trillTo !== null ? Math.max(1, Math.abs(trillTo - fretNum)) : 2;
             const played = AudioEngine.playNote(openMidi + fretNum, holdDurationSec, 0, 0.85, {
               palmMute: n.tech === 'pm',
               legato: n.tech === 'h' || n.tech === 'p' || n.tech === 't' || n.tech === 'r' || n.entry === 'h' || n.entry === 'p' || n.entry === 't',
@@ -1473,7 +1738,7 @@ export const ModComposer = {
         const updateDurButtonVisual = (ci) => {
           const hdr = editor.querySelector(`.tab-col-hdr[data-te-colhdr="${ci}"]`);
           const pill = hdr?.querySelector('.tab-col-dur-pill');
-          const gapPill = hdr?.querySelector('.tab-col-gap-pill');
+          const gapPill = editor.querySelector(`.tab-col-gap-pill[data-te-gapcol="${ci}"]`);
           const durVal = tab.cols[ci]?.dur || 0.5;
           const gapVal = Math.max(0, Number(tab.cols[ci]?.gap) || 0);
           const durLbl = formatDurationLabel(durVal);
@@ -1507,6 +1772,7 @@ export const ModComposer = {
           triggerType: 'pointer',
           activeCol: -1,
           nextCol: -1,
+          priorGap: 0,
           startMs: 0,
           rafId: null,
           voices: [],
@@ -1623,7 +1889,7 @@ export const ModComposer = {
 
           const beatMs = 60000 / this.getEffectiveBpm(song);
           const prevHdr = editor.querySelector(`.tab-col-hdr[data-te-colhdr="${prevCol}"]`);
-          const prevGapPill = prevHdr?.querySelector('.tab-col-gap-pill');
+          const prevGapPill = editor.querySelector(`.tab-col-gap-pill[data-te-gapcol="${prevCol}"]`);
           const nextHdr = nextCol >= 0 ? editor.querySelector(`.tab-col-hdr[data-te-colhdr="${nextCol}"]`) : null;
 
           if (nextCol >= 0 && tab.cols[nextCol]) {
@@ -1680,6 +1946,8 @@ export const ModComposer = {
             const heldBeats = Math.round(Math.max(0.06, Math.min(8, heldMs / beatMs)) * 100) / 100;
             tab.cols[ci].dur = heldBeats;
             this.save();
+          } else if (cancelled && tab.cols[ci]) {
+            tab.cols[ci].gap = rec.priorGap;
           }
           if (editor.isConnected && tab.cols[ci]) {
             updateDurButtonVisual(ci);
@@ -1716,7 +1984,8 @@ export const ModComposer = {
           }
           clearNextTargetHighlight();
 
-          // Fresh capture for this step clears its prior gap (a new gap will be measured on mouse release while holding Ctrl)
+          // Fresh capture for this step saves prior gap (restored if cancelled) and zeroes it for live measurement
+          rec.priorGap = Math.max(0, Number(tab.cols[ci].gap) || 0);
           tab.cols[ci].gap = 0;
 
           rec.phase = 'note';
@@ -1729,7 +1998,7 @@ export const ModComposer = {
           const beatMs = 60000 / this.getEffectiveBpm(song);
           const hdrEl = editor.querySelector(`.tab-col-hdr[data-te-colhdr="${ci}"]`);
           const pillEl = hdrEl?.querySelector('.tab-col-dur-pill');
-          const gapEl = hdrEl?.querySelector('.tab-col-gap-pill');
+          const gapEl = editor.querySelector(`.tab-col-gap-pill[data-te-gapcol="${ci}"]`);
 
           this.state.tabSelectedCell.colIdx = ci;
           syncInspectorInPlace(getSel().str, ci);
@@ -1902,17 +2171,6 @@ export const ModComposer = {
             }
             if (!tab.cols[ci]) return;
 
-            // Clicking the interval pill cycles standard rests (0t -> +0.25t -> +0.5t -> +1t -> 0t) or zeroes a custom gap
-            const clickedGap = Boolean(e.target.closest('.tab-col-gap-pill'));
-            if (clickedGap) {
-              tab.cols[ci].gap = cycleTabGap(tab.cols[ci].gap);
-              this.state.tabSelectedCell.colIdx = ci;
-              this.save();
-              syncInspectorInPlace(getSel().str, ci);
-              updateDurButtonVisual(ci);
-              return;
-            }
-
             tab.cols[ci].dur = cycleTabDuration(tab.cols[ci].dur);
             this.state.tabSelectedCell.colIdx = ci;
             this.state.tabRangeStart = ci + 1;
@@ -1927,6 +2185,20 @@ export const ModComposer = {
               e.preventDefault();
               beginNotePhase(ci, 'key', e.ctrlKey || e.metaKey);
             }
+          });
+        });
+
+        // Separate accessible gap-pill buttons (siblings of .tab-col-hdr inside .tab-col-hdr-group)
+        editor.querySelectorAll('.tab-col-gap-pill').forEach((gapBtn) => {
+          const ci = Number(gapBtn.dataset.teGapcol);
+          gapBtn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            if (rec.phase !== 'idle' || !tab.cols[ci]) return;
+            tab.cols[ci].gap = cycleTabGap(tab.cols[ci].gap);
+            this.state.tabSelectedCell.colIdx = ci;
+            this.save();
+            syncInspectorInPlace(getSel().str, ci);
+            updateDurButtonVisual(ci);
           });
         });
 
@@ -1997,7 +2269,8 @@ export const ModComposer = {
 
           inp.addEventListener('input', () => {
             if (!tab.cols[colIdx].notes) tab.cols[colIdx].notes = {};
-            const existingTech = tab.cols[colIdx].notes[vStr]?.tech || '';
+            const prevTech = tab.cols[colIdx].notes[vStr]?.tech || '';
+            const existingTech = prevTech === 'pm' ? 'pm' : '';
             const parsed = parseDirectCellInput(inp.value, existingTech);
             if (parsed === undefined) return; // Ignore partial invalid char until valid
             if (parsed === null) {
@@ -2073,9 +2346,12 @@ export const ModComposer = {
         // Single Live Editable ASCII Box: paste or edit directly to auto-import!
         const asciiArea = editor.querySelector('.tab-ascii-editor');
         if (asciiArea) {
+          let lastAppliedAscii = asciiArea.value;
           const applyAsciiFromArea = (showToast = false) => {
+            if (asciiArea.value === lastAppliedAscii) return;
             const parsed = parseAsciiTab(asciiArea.value, tuning);
             if (!parsed || !parsed.length) return;
+            lastAppliedAscii = asciiArea.value;
             tab.cols = parsed;
             this.state.tabSelectedCell = { sIdx: 0, colIdx: 0 };
             this.state.tabRangeStart = 1;
@@ -2093,7 +2369,7 @@ export const ModComposer = {
       }
     }
 
-    // Drag and Drop reordering for BOTH Chords and Tabs
+    // Drag and Drop reordering for BOTH Chords and Tabs (including dropping onto empty section grids)
     container.querySelectorAll('.composer-chord-card').forEach((card) => {
       card.addEventListener('dragstart', (e) => {
         this.state.dragSource = { sIdx: Number(card.dataset.sidx), cIdx: Number(card.dataset.cidx) };
@@ -2101,6 +2377,7 @@ export const ModComposer = {
         e.dataTransfer.effectAllowed = 'move';
       });
       card.addEventListener('dragend', () => {
+        this.state.dragSource = null;
         card.classList.remove('dragging');
         container.querySelectorAll('.drag-over').forEach((el) => el.classList.remove('drag-over'));
       });
@@ -2108,17 +2385,44 @@ export const ModComposer = {
       card.addEventListener('dragleave', () => card.classList.remove('drag-over'));
       card.addEventListener('drop', (e) => {
         e.preventDefault();
+        e.stopPropagation();
         card.classList.remove('drag-over');
         if (!this.state.dragSource) return;
         const from = this.state.dragSource;
         const to = { sIdx: Number(card.dataset.sidx), cIdx: Number(card.dataset.cidx) };
-        if (from.sIdx === to.sIdx && from.cIdx === to.cIdx) return;
-
-        const [moved] = song.sections[from.sIdx].chords.splice(from.cIdx, 1);
-        song.sections[to.sIdx].chords.splice(to.cIdx, 0, moved);
         this.state.dragSource = null;
-        this.save();
-        this.render(container, app);
+        if (from.sIdx === to.sIdx && from.cIdx === to.cIdx) return;
+        if (this.state.isPlaying) this.stopPlayback(container);
+        if (this.moveSongItem(song, from.sIdx, from.cIdx, to.sIdx, to.cIdx)) {
+          this.save();
+          this.render(container, app);
+        }
+      });
+    });
+
+    container.querySelectorAll('.composer-chords-grid').forEach((grid) => {
+      grid.addEventListener('dragover', (e) => {
+        if (!this.state.dragSource) return;
+        e.preventDefault();
+        grid.classList.add('drag-over');
+      });
+      grid.addEventListener('dragleave', (e) => {
+        if (!grid.contains(e.relatedTarget)) grid.classList.remove('drag-over');
+      });
+      grid.addEventListener('drop', (e) => {
+        e.preventDefault();
+        grid.classList.remove('drag-over');
+        if (!this.state.dragSource) return;
+        const from = this.state.dragSource;
+        const toSIdx = Number(grid.dataset.secGrid);
+        const toSec = song.sections[toSIdx];
+        this.state.dragSource = null;
+        if (!toSec) return;
+        if (this.state.isPlaying) this.stopPlayback(container);
+        if (this.moveSongItem(song, from.sIdx, from.cIdx, toSIdx, toSec.chords.length)) {
+          this.save();
+          this.render(container, app);
+        }
       });
     });
 
@@ -2148,14 +2452,24 @@ export const ModComposer = {
     container.querySelector('#comp-play-song')?.addEventListener('click', togglePlayFull);
     container.querySelector('#stage-comp-play')?.addEventListener('click', togglePlayFull);
 
+    const closeStage = () => {
+      this.state.stageMode = false;
+      this.render(container, app);
+    };
+
     container.querySelector('#comp-stage-btn')?.addEventListener('click', () => {
       this.state.stageMode = true;
       this.render(container, app);
     });
-    container.querySelector('#stage-comp-close')?.addEventListener('click', () => {
-      this.state.stageMode = false;
-      this.render(container, app);
-    });
+    container.querySelector('#stage-comp-close')?.addEventListener('click', closeStage);
+
+    const stageOverlay = container.querySelector('#comp-stage-overlay');
+    if (stageOverlay) {
+      this._stageA11yCleanup = attachModalAccessibility(stageOverlay, {
+        onClose: closeStage,
+        initialFocus: stageOverlay.querySelector('#stage-comp-close'),
+      });
+    }
 
     container.querySelector('#comp-export-pdf')?.addEventListener('click', () => {
       const keyName = Theory.pcToNote(song.keyPc, Theory.useFlatsForRoot(song.keyPc));
@@ -2168,16 +2482,16 @@ export const ModComposer = {
           .join('  ·  ');
         const visuals = sec.chords.map((c) => {
           if (c.kind === 'tab') {
-            return `<div style="margin:8px 0;padding:8px;border:1px solid #cbd5e1;border-radius:6px;"><strong>TAB: ${c.title || 'Tab'}</strong><pre style="font-family:monospace;font-size:12px;margin:6px 0 0;">${formatTabAscii(c, tuning)}</pre></div>`;
+            return `<div style="margin:8px 0;padding:8px;border:1px solid #cbd5e1;border-radius:6px;"><strong>TAB: ${escapeHtml(c.title || 'Tab')}</strong><pre style="font-family:monospace;font-size:12px;margin:6px 0 0;">${escapeHtml(formatTabAscii(c, tuning))}</pre></div>`;
           }
           const { voicing } = this.getChordShape(c, tuning);
-          return `<div style="display:inline-block;margin:6px;text-align:center;">${voicing ? renderVerticalChordSVG(voicing, { compact: true }) : `<strong>${Theory.getChordDisplayName(c.rootPc, c.type)}</strong>`}</div>`;
+          return `<div style="display:inline-block;margin:6px;text-align:center;">${voicing ? renderVerticalChordSVG(voicing, { compact: true }) : `<strong>${escapeHtml(Theory.getChordDisplayName(c.rootPc, c.type))}</strong>`}</div>`;
         }).join('');
         return `
           <div class="print-section">
-            <h3>[${sec.type} · ${reps}×] — ${itemList} <small style="color:#64748b;">(Escala: ${scRoot} ${sc.name})</small></h3>
+            <h3>[${escapeHtml(sec.type)} · ${reps}×] — ${escapeHtml(itemList)} <small style="color:#64748b;">(Escala: ${escapeHtml(scRoot)} ${escapeHtml(sc.name)})</small></h3>
             <div>${visuals || '<em>Sem acordes ou tabs</em>'}</div>
-            ${sec.notes ? `<p style="color:#475569;font-size:13px;">${sec.notes}</p>` : ''}
+            ${sec.notes ? `<p style="color:#475569;font-size:13px;">${escapeHtml(sec.notes)}</p>` : ''}
           </div>
         `;
       }).join('');

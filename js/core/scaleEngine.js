@@ -8,9 +8,9 @@ export const ScaleEngine = {
   /**
    * Returns all fretboard positions matching a set of pitch classes (intervals from rootPc).
    */
-  getFretboardPositions(rootPc, intervals, tuning = Theory.getTuning(), maxFret = 24) {
+  getFretboardPositions(rootPc, intervals, tuning = Theory.getTuning(), maxFret = 24, forceUseFlats = null) {
     const rPc = Theory.mod12(rootPc);
-    const useFlats = Theory.useFlatsForRoot(rPc);
+    const useFlats = forceUseFlats !== null ? Boolean(forceUseFlats) : Theory.useFlatsForRoot(rPc, intervals);
     const intervalMap = new Map();
     intervals.forEach((iv, idx) => {
       intervalMap.set(Theory.mod12(rPc + iv), { iv: Theory.mod12(iv), degreeNum: idx + 1 });
@@ -20,6 +20,7 @@ export const ScaleEngine = {
     for (let s = 0; s < tuning.strings; s++) {
       for (let f = 0; f <= maxFret; f++) {
         const midi = Theory.getFretMidi(s, f, tuning);
+        if (midi === null) continue;
         const pc = Theory.mod12(midi);
         if (intervalMap.has(pc)) {
           const { iv, degreeNum } = intervalMap.get(pc);
@@ -44,35 +45,41 @@ export const ScaleEngine = {
   },
 
   /**
-   * Generates CAGED 5-box system positions for a scale on the fretboard.
+   * Generates CAGED 5-box system positions for a scale on the fretboard,
+   * accounting for alternative tunings and open positions (0..4).
    */
   getCagedBoxes(rootPc, intervals, tuning = Theory.getTuning()) {
     const rPc = Theory.mod12(rootPc);
-    const lowEStringIdx = tuning.strings === 7 ? 1 : 0;
-    // Find first root on low E string (0..11)
-    let rootOnE = 0;
-    for (let f = 0; f < 12; f++) {
-      if (Theory.getFretPc(lowEStringIdx, f, tuning) === rPc) {
-        rootOnE = f;
-        break;
-      }
-    }
+    // Anchor on the standard-pitched E/A reference string when available (e.g., string 1 in Drop D/C)
+    const refStringIdx = (() => {
+      if (tuning.strings === 7) return 1; // E string on 7-string
+      if (tuning.id === 'drop_d' || tuning.id === 'drop_c') return 1; // A string is standard relative to upper strings
+      return 0;
+    })();
 
-    // Standard CAGED offsets relative to E-shape root fret on 6th string
+    const refOpenPc = Theory.mod12(tuning.midi[refStringIdx]);
+    // Convert anchor root fret to equivalent standard low-E fret
+    const standardEquivOpenPc = refStringIdx === 1 && (tuning.id === 'drop_d' || tuning.id === 'drop_c')
+      ? Theory.mod12(refOpenPc - 5)
+      : refOpenPc;
+    const rootOnRef = Theory.mod12(rPc - standardEquivOpenPc);
+
+    // Ergonomic 4–5 fret boxes matching standard CAGED spans
     const rawBoxes = [
       { letter: 'E', name: 'CAGED E', offset: -1, span: 4 },
-      { letter: 'D', name: 'CAGED D', offset: 1, span: 5 },
+      { letter: 'D', name: 'CAGED D', offset: 1, span: 4 },
       { letter: 'C', name: 'CAGED C', offset: 4, span: 4 },
-      { letter: 'A', name: 'CAGED A', offset: 6, span: 5 },
+      { letter: 'A', name: 'CAGED A', offset: 6, span: 4 },
       { letter: 'G', name: 'CAGED G', offset: 9, span: 4 },
     ];
 
     const allPos = this.getFretboardPositions(rPc, intervals, tuning, 24);
 
     return rawBoxes.map((b) => {
-      let start = rootOnE + b.offset;
+      let start = rootOnRef + b.offset;
+      if (start === -1) start = 0; // Keep open E-shape at frets 0..4 instead of jumping to 11..15
       while (start < 0) start += 12;
-      if (start > 15) start -= 12;
+      if (start > 11) start -= 12;
       const end = Math.min(24, start + b.span);
       const notes = allPos.filter((p) => p.fret >= start && p.fret <= end);
       return {
@@ -108,52 +115,75 @@ export const ScaleEngine = {
 
   /**
    * Generates N-notes-per-string (2NPS, 3NPS, or 4NPS) ascending scale patterns
-   * starting from each scale degree on the lowest string.
+   * strictly enforcing consecutive scale degrees without skipping any scale notes.
    */
   getNpsShapes(rootPc, intervals, notesPerString = 3, tuning = Theory.getTuning()) {
     const rPc = Theory.mod12(rootPc);
     const allPos = this.getFretboardPositions(rPc, intervals, tuning, 24);
-    const byString = Array.from({ length: tuning.strings }, (_, s) =>
-      allPos.filter((p) => p.stringIdx === s).sort((a, b) => a.fret - b.fret)
-    );
+    const byStringMidi = Array.from({ length: tuning.strings }, (_, s) => {
+      const m = new Map();
+      allPos.filter((p) => p.stringIdx === s).forEach((p) => m.set(p.midi, p));
+      return m;
+    });
 
-    // Find starting degrees on lowest string within frets 0..12
-    const lowNotes = byString[0].filter((p) => p.fret <= 12);
+    // Build complete ordered ascending MIDI list of every scale tone across neck range
+    const minMidi = Math.min(...tuning.midi);
+    const maxMidi = Math.max(...tuning.midi) + 24;
+    const scalePcSet = new Set(intervals.map((iv) => Theory.mod12(rPc + iv)));
+    const scaleMidis = [];
+    for (let m = minMidi; m <= maxMidi; m++) {
+      if (scalePcSet.has(Theory.mod12(m))) scaleMidis.push(m);
+    }
+
+    const lowNotes = allPos
+      .filter((p) => p.stringIdx === 0 && p.fret <= 16)
+      .sort((a, b) => a.fret - b.fret);
+
     const shapes = [];
-
-    // Limit to at most 7 patterns (one per scale degree)
+    const seenStartDegrees = new Set();
     const maxPatterns = Math.min(7, intervals.length);
 
-    for (let i = 0; i < Math.min(lowNotes.length, maxPatterns); i++) {
-      const startNote = lowNotes[i];
+    for (const startNote of lowNotes) {
+      if (shapes.length >= maxPatterns) break;
+      const startCursor = scaleMidis.indexOf(startNote.midi);
+      if (startCursor === -1) continue;
+
       const patternNotes = [];
-      let prevLastMidi = startNote.midi - 1;
+      let cursor = startCursor;
       let valid = true;
 
       for (let s = 0; s < tuning.strings; s++) {
-        const candidates = byString[s].filter((p) => p.midi > prevLastMidi);
-        if (candidates.length < notesPerString) {
-          valid = false;
-          break;
+        const picked = [];
+        for (let k = 0; k < notesPerString; k++) {
+          const targetMidi = scaleMidis[cursor + k];
+          const pos = targetMidi !== undefined ? byStringMidi[s].get(targetMidi) : null;
+          if (!pos) {
+            valid = false;
+            break;
+          }
+          picked.push(pos);
         }
-        const picked = candidates.slice(0, notesPerString);
-        // Check horizontal stretch on a single string isn't absurd (> 7 frets for 4NPS, > 5 for 3NPS)
+        if (!valid) break;
+
         const strSpan = picked[picked.length - 1].fret - picked[0].fret;
         if (strSpan > notesPerString + 3) {
           valid = false;
           break;
         }
         patternNotes.push(...picked);
-        prevLastMidi = picked[picked.length - 1].midi;
+        cursor += notesPerString;
       }
 
       if (valid && patternNotes.length) {
+        const degKey = `${startNote.short}:${startNote.fret}`;
+        if (seenStartDegrees.has(degKey)) continue;
+        seenStartDegrees.add(degKey);
         const frets = patternNotes.map((n) => n.fret);
         const startFret = Math.min(...frets);
         const endFret = Math.max(...frets);
         shapes.push({
-          id: `nps_${notesPerString}_${i + 1}`,
-          name: `Shape ${i + 1} (${notesPerString}NPS · Casa ${startFret}–${endFret})`,
+          id: `nps_${notesPerString}_${shapes.length + 1}`,
+          name: `Shape ${shapes.length + 1} (${notesPerString}NPS · Casa ${startFret}–${endFret})`,
           startDegree: startNote.short,
           startFret,
           endFret,
@@ -169,37 +199,41 @@ export const ScaleEngine = {
   /**
    * Generates all 7 modes of a parent scale system (major, melodic_minor, harmonic_minor).
    * Supports both Parallel (same root) and Relative (same notes, different root) comparison,
-   * highlighting exact differences vs Major/Ionian!
+   * highlighting exact differences vs Major/Ionian with proper enharmonic spelling!
    */
   getModesAnalysis(parentKey, rootPc, viewMode = 'parallel') {
     const system = Theory.getParentSystems()[parentKey] || Theory.getParentSystems().major;
     const baseIonian = [0, 2, 4, 5, 7, 9, 11];
     const rPc = Theory.mod12(rootPc);
     const parentIntervals = system.intervals;
+    const parentUseFlats = Theory.useFlatsForRoot(rPc, parentIntervals);
 
     return system.modes.map((m, idx) => {
       const modeRootPc = viewMode === 'relative'
         ? Theory.mod12(rPc + parentIntervals[idx])
         : rPc;
-      const useFlats = Theory.useFlatsForRoot(modeRootPc);
 
-      // Rotate parent intervals to start at degree idx
       const rotated = [];
       for (let i = 0; i < 7; i++) {
         const raw = parentIntervals[(idx + i) % 7] - parentIntervals[idx];
         rotated.push(Theory.mod12(raw));
       }
 
-      // Compare each degree to Major/Ionian with exact musical enharmonic degree spelling
+      // Relative modes inherit the parent key signature so all 7 modes share identical note spelling
+      const useFlats = viewMode === 'relative'
+        ? parentUseFlats
+        : Theory.useFlatsForRoot(modeRootPc, rotated);
+
       const degrees = rotated.map((iv, degIdx) => {
         const ionianIv = baseIonian[degIdx];
         const diff = iv - ionianIv;
         const note = Theory.pcToNote(modeRootPc + iv, useFlats);
         const ivInfo = Theory.getIntervalInfo(iv);
         let short = ivInfo.short;
-        if (degIdx === 3 && iv === 6) short = '#4';
+        if (degIdx === 1 && iv === 3) short = '#2';
+        else if (degIdx === 3 && iv === 4) short = 'b4';
+        else if (degIdx === 3 && iv === 6) short = '#4';
         else if (degIdx === 4 && iv === 8) short = '#5';
-        else if (degIdx === 1 && iv === 3) short = '#2';
         else if (degIdx === 6 && iv === 9) short = 'bb7';
         return {
           degreeNumber: degIdx + 1,
@@ -221,6 +255,7 @@ export const ScaleEngine = {
         degree: m.degree,
         name: m.name,
         rootPc: modeRootPc,
+        useFlats,
         rootNote: Theory.pcToNote(modeRootPc, useFlats),
         fullTitle: `${Theory.pcToNote(modeRootPc, useFlats)} ${m.name}`,
         chord: `${Theory.pcToNote(modeRootPc, useFlats)}${m.chord}`,
@@ -242,7 +277,6 @@ export const ScaleEngine = {
     const arp = Theory.getArpeggio(arpeggioId);
     const boxes = this.getCagedBoxes(rootPc, arp.intervals, tuning);
 
-    // Compute linking bridge notes between shape i and shape i+1
     const links = [];
     for (let i = 0; i < boxes.length - 1; i++) {
       const a = boxes[i];
@@ -250,7 +284,6 @@ export const ScaleEngine = {
       const bSet = new Set(b.notes.map((n) => `${n.stringIdx}:${n.fret}`));
       const shared = a.notes.filter((n) => bSet.has(`${n.stringIdx}:${n.fret}`));
 
-      // Also find slide transitions (adjacent notes on same string within 2-4 frets)
       const slides = [];
       for (const na of a.notes) {
         const nextOnStr = b.notes.find(
@@ -280,7 +313,6 @@ export const ScaleEngine = {
    * Comparator: compares two note/interval sets (Scale vs Scale, Scale vs Arpeggio, Chord vs Scale)
    */
   compareSets(setA, setB) {
-    // Each set: { label, rootPc, intervals }
     const pcsA = new Map();
     setA.intervals.forEach((iv) => {
       const pc = Theory.mod12(setA.rootPc + iv);
@@ -293,7 +325,8 @@ export const ScaleEngine = {
       pcsB.set(pc, { pc, iv: Theory.mod12(iv), short: Theory.getIntervalInfo(iv).short });
     });
 
-    const useFlats = Theory.useFlatsForRoot(setA.rootPc);
+    const useFlatsA = Theory.useFlatsForRoot(setA.rootPc, setA.intervals);
+    const useFlatsB = Theory.useFlatsForRoot(setB.rootPc, setB.intervals);
     const shared = [];
     const onlyA = [];
     const onlyB = [];
@@ -301,13 +334,12 @@ export const ScaleEngine = {
     for (let pc = 0; pc < 12; pc++) {
       const inA = pcsA.has(pc);
       const inB = pcsB.has(pc);
-      const note = Theory.pcToNote(pc, useFlats);
       if (inA && inB) {
-        shared.push({ pc, note, intervalA: pcsA.get(pc).short, intervalB: pcsB.get(pc).short });
+        shared.push({ pc, note: Theory.pcToNote(pc, useFlatsA), intervalA: pcsA.get(pc).short, intervalB: pcsB.get(pc).short });
       } else if (inA) {
-        onlyA.push({ pc, note, intervalA: pcsA.get(pc).short });
+        onlyA.push({ pc, note: Theory.pcToNote(pc, useFlatsA), intervalA: pcsA.get(pc).short });
       } else if (inB) {
-        onlyB.push({ pc, note, intervalB: pcsB.get(pc).short });
+        onlyB.push({ pc, note: Theory.pcToNote(pc, useFlatsB), intervalB: pcsB.get(pc).short });
       }
     }
 
@@ -325,28 +357,34 @@ export const ScaleEngine = {
   },
 
   /**
-   * Reverse Scale Finder: identifies matching scales given selected pitch classes.
+   * Reverse Scale Finder: identifies matching scales given selected pitch classes,
+   * deduplicating enharmonic/alias scales with identical pitch-class sets (e.g. natural_minor vs aeolian).
    */
   identifyScale(selectedNotes) {
     if (!selectedNotes || selectedNotes.length < 3) return [];
-    const uniquePcs = [...new Set(selectedNotes.map((n) => Theory.mod12(n.pc)))];
+    const uniquePcs = [...new Set(selectedNotes.map((n) => (typeof n === 'number' ? Theory.mod12(n) : Theory.mod12(n.pc))))];
     if (uniquePcs.length < 3) return [];
 
     const results = [];
+    const seenSignatures = new Set();
     const scales = Theory.getScales().filter((s) => s.id !== 'chromatic');
 
     for (let rootPc = 0; rootPc < 12; rootPc++) {
       for (const sc of scales) {
+        const sig = `${rootPc}:${sc.intervals.join(',')}`;
+        if (seenSignatures.has(sig)) continue;
+
         const scPcs = new Set(sc.intervals.map((iv) => Theory.mod12(rootPc + iv)));
         const matched = uniquePcs.filter((p) => scPcs.has(p));
         const outside = uniquePcs.length - matched.length;
-        if (outside > 0) continue; // Strict containment first
+        if (outside > 0) continue;
 
+        seenSignatures.add(sig);
         const coverage = matched.length / scPcs.size;
         const rootBonus = uniquePcs[0] === rootPc ? 12 : 0;
         const score = Math.round(coverage * 88 + rootBonus);
 
-        const useFlats = Theory.useFlatsForRoot(rootPc);
+        const useFlats = Theory.useFlatsForRoot(rootPc, sc.intervals);
         results.push({
           rootPc,
           rootNote: Theory.pcToNote(rootPc, useFlats),

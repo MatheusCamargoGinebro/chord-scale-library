@@ -8,15 +8,21 @@ import { Theory } from '../core/theory.js';
 import { ChordEngine } from '../core/chordEngine.js';
 import { ScaleEngine } from '../core/scaleEngine.js';
 import { Storage } from '../core/storage.js';
+import { safePc, sanitizeFilename } from '../core/sanitize.js';
 import { AudioEngine } from '../audio/audioEngine.js';
 import { RhythmEngine } from '../audio/rhythmEngine.js';
 import { renderFretboard } from '../ui/fretboard.js';
 import { ExportTools } from '../ui/exportTools.js';
 import { icon } from '../ui/icons.js';
-import { renderPlaybackControlsHTML, bindPlaybackControls } from '../ui/playbackBar.js';
+import { renderPlaybackControlsHTML, bindPlaybackControls, highlightStrumStep } from '../ui/playbackBar.js';
+
+const VALID_MODES = new Set(['scales', 'chords', 'arpeggios', 'notes', 'intervals', 'reverse']);
+const VALID_DISPLAY_MODES = new Set(['notes', 'intervals', 'degrees', 'roots', 'selected']);
+const VALID_ZOOM_MODES = new Set(['full', 'region', 'window']);
 
 export const ModFretboard = {
   id: 'fretboard',
+  _lastContainer: null,
   state: {
     mode: 'scales',
     displayMode: 'notes',
@@ -31,25 +37,83 @@ export const ModFretboard = {
     showHeatmap: false,
     showCaged: false,
     selectedNotes: [],
+    selectedTuningId: null,
+    isPlayingSelected: false,
   },
 
   applyExternal(opts = {}) {
-    if (opts.mode) this.state.mode = opts.mode;
-    if (opts.rootPc !== undefined) this.state.rootPc = Theory.mod12(opts.rootPc);
-    if (opts.chordTypeId) this.state.chordTypeId = opts.chordTypeId;
-    if (opts.scaleId) this.state.scaleId = opts.scaleId;
-    if (opts.arpeggioId) this.state.arpeggioId = opts.arpeggioId;
+    this.stopPlayback(this._lastContainer);
+    if (opts.mode && VALID_MODES.has(opts.mode)) {
+      this.state.mode = opts.mode;
+      if (opts.mode !== 'reverse' && this.state.displayMode === 'selected') {
+        this.state.displayMode = 'notes';
+      }
+    }
+    if (opts.rootPc !== undefined) this.state.rootPc = safePc(opts.rootPc, this.state.rootPc);
+    if (opts.chordTypeId && Theory.hasChordType(opts.chordTypeId)) this.state.chordTypeId = opts.chordTypeId;
+    if (opts.scaleId && Theory.hasScale(opts.scaleId)) this.state.scaleId = opts.scaleId;
+    if (opts.arpeggioId && Theory.hasArpeggio(opts.arpeggioId)) this.state.arpeggioId = opts.arpeggioId;
   },
 
   getShareParams() {
-    return { m: 'fretboard', fm: this.state.mode, r: this.state.rootPc, sc: this.state.scaleId, ct: this.state.chordTypeId };
+    return {
+      m: 'fretboard',
+      fm: this.state.mode,
+      r: this.state.rootPc,
+      sc: this.state.scaleId,
+      ct: this.state.chordTypeId,
+      ar: this.state.arpeggioId,
+      dm: this.state.displayMode,
+      zm: this.state.zoomMode,
+    };
   },
 
   applyShareParams(p) {
-    if (p.fm) this.state.mode = p.fm;
-    if (p.r !== undefined) this.state.rootPc = Theory.mod12(Number(p.r));
-    if (p.sc) this.state.scaleId = p.sc;
-    if (p.ct) this.state.chordTypeId = p.ct;
+    if (p.fm && VALID_MODES.has(p.fm)) this.state.mode = p.fm;
+    if (p.r !== undefined) this.state.rootPc = safePc(p.r, this.state.rootPc);
+    if (p.sc && Theory.hasScale(p.sc)) this.state.scaleId = p.sc;
+    if (p.ct && Theory.hasChordType(p.ct)) this.state.chordTypeId = p.ct;
+    if (p.ar && Theory.hasArpeggio(p.ar)) this.state.arpeggioId = p.ar;
+    if (p.dm && VALID_DISPLAY_MODES.has(p.dm)) this.state.displayMode = p.dm;
+    if (p.zm && VALID_ZOOM_MODES.has(p.zm)) this.state.zoomMode = p.zm;
+  },
+
+  stopPlayback(container) {
+    AudioEngine.stopSequence();
+    this.state.isPlayingSelected = false;
+    const target = container || this._lastContainer;
+    if (target) {
+      highlightStrumStep(target, 'fb-pb', -1);
+      const btn = target.querySelector('#fb-play-sel');
+      if (btn) btn.innerHTML = `${icon('play', 12)} Tocar Selecionadas (${this.state.selectedNotes.length})`;
+    }
+  },
+
+  unmount() {
+    this.stopPlayback(this._lastContainer);
+    this._lastContainer = null;
+  },
+
+  syncSelectedNotesToTuning(tuning) {
+    if (!this.state.selectedTuningId) {
+      this.state.selectedTuningId = tuning.id;
+      return;
+    }
+    if (this.state.selectedTuningId === tuning.id) return;
+    this.state.selectedTuningId = tuning.id;
+    const useFlats = Theory.useFlatsForRoot(this.state.rootPc);
+    this.state.selectedNotes = this.state.selectedNotes
+      .filter((n) => n.stringIdx >= 0 && n.stringIdx < tuning.strings)
+      .map((n) => {
+        const midi = Theory.getFretMidi(n.stringIdx, n.fret, tuning);
+        const pc = Theory.getFretPc(n.stringIdx, n.fret, tuning);
+        return {
+          ...n,
+          midi,
+          pc,
+          note: Theory.pcToNote(pc, useFlats),
+        };
+      });
   },
 
   getFretRange() {
@@ -58,7 +122,7 @@ export const ModFretboard = {
       const [a, b] = this.state.regionPreset.split('-').map(Number);
       return { startFret: a, endFret: b };
     }
-    const start = Math.max(0, Math.min(20, this.state.windowStart));
+    const start = Math.max(0, Math.min(19, this.state.windowStart));
     const end = Math.min(24, start + this.state.windowSpan);
     return { startFret: start, endFret: end };
   },
@@ -89,21 +153,62 @@ export const ModFretboard = {
     return [];
   },
 
-  render(container, app) {
-    const tuning = Theory.getTuning();
+  mountBoardSVG(container, app, tuning, positions, cagedBoxes) {
+    const mount = container.querySelector('#main-fretboard-mount');
+    if (!mount) return;
     const { startFret, endFret } = this.getFretRange();
+    renderFretboard(mount, {
+      id: 'mod-fretboard-svg',
+      tuning,
+      startFret,
+      endFret,
+      displayMode: this.state.displayMode,
+      positions,
+      selectedNotes: this.state.selectedNotes,
+      cagedBoxes,
+      heatmap: this.state.showHeatmap ? Storage.getHeatmap() : null,
+      interactive: true,
+      onFretClick: (noteObj) => {
+        const prevScrollLeft = mount.scrollLeft;
+        const idx = this.state.selectedNotes.findIndex(
+          (n) => n.stringIdx === noteObj.stringIdx && n.fret === noteObj.fret
+        );
+        if (idx >= 0) {
+          this.state.selectedNotes.splice(idx, 1);
+        } else {
+          if (this.state.mode === 'reverse') {
+            this.state.selectedNotes = this.state.selectedNotes.filter((n) => n.stringIdx !== noteObj.stringIdx);
+          }
+          this.state.selectedNotes.push(noteObj);
+        }
+        this.render(container, app);
+        const newMount = container.querySelector('#main-fretboard-mount');
+        if (newMount) newMount.scrollLeft = prevScrollLeft;
+      },
+    });
+  },
+
+  render(container, app) {
+    this._lastContainer = container;
+    const tuning = Theory.getTuning();
+    this.syncSelectedNotesToTuning(tuning);
+
+    const { startFret, endFret } = this.getFretRange();
+    const effectiveSpan = Math.max(1, endFret - startFret + (startFret === 0 ? 0 : 1));
     const positions = this.buildPositions(tuning);
+    const cagedSupported = this.state.mode === 'scales' || this.state.mode === 'arpeggios';
 
     let cagedBoxes = null;
-    if (this.state.showCaged && (this.state.mode === 'scales' || this.state.mode === 'arpeggios')) {
+    if (this.state.showCaged && cagedSupported) {
       const ivs = this.state.mode === 'scales'
         ? Theory.getScale(this.state.scaleId).intervals
         : Theory.getArpeggio(this.state.arpeggioId).intervals;
       cagedBoxes = ScaleEngine.getCagedBoxes(this.state.rootPc, ivs, tuning);
     }
 
-    const chordMatches = this.state.selectedNotes.length >= 2 ? ChordEngine.identifyChord(this.state.selectedNotes) : [];
-    const scaleMatches = this.state.selectedNotes.length >= 3 ? ScaleEngine.identifyScale(this.state.selectedNotes) : [];
+    const uniquePcs = new Set(this.state.selectedNotes.map((n) => n.pc)).size;
+    const chordMatches = uniquePcs >= 2 ? ChordEngine.identifyChord(this.state.selectedNotes) : [];
+    const scaleMatches = uniquePcs >= 3 ? ScaleEngine.identifyScale(this.state.selectedNotes) : [];
 
     container.innerHTML = `
       <div class="module-header">
@@ -112,15 +217,15 @@ export const ModFretboard = {
           <p class="module-subtitle">Cada casa é delimitada por trastes individuais. Clique nas notas para ouvir ou identificar acordes e escalas.</p>
         </div>
         <div class="action-bar">
-          <button id="fb-toggle-heatmap" class="btn ${this.state.showHeatmap ? 'btn-gold-active' : 'btn-ghost'} btn-sm">${icon('flame', 14)} Heatmap</button>
-          <button id="fb-toggle-caged" class="btn ${this.state.showCaged ? 'btn-accent-active' : 'btn-ghost'} btn-sm">${icon('layers', 14)} CAGED</button>
-          <button id="fb-export-png" class="btn btn-ghost btn-sm">${icon('image', 14)} PNG</button>
+          <button type="button" id="fb-toggle-heatmap" class="btn ${this.state.showHeatmap ? 'btn-gold-active' : 'btn-ghost'} btn-sm" aria-pressed="${this.state.showHeatmap}">${icon('flame', 14)} Heatmap</button>
+          <button type="button" id="fb-toggle-caged" class="btn ${this.state.showCaged && cagedSupported ? 'btn-accent-active' : 'btn-ghost'} btn-sm" aria-pressed="${this.state.showCaged && cagedSupported}" ${cagedSupported ? '' : 'disabled title="Disponível nos modos Escalas e Arpejos"'}>${icon('layers', 14)} CAGED</button>
+          <button type="button" id="fb-export-png" class="btn btn-ghost btn-sm">${icon('image', 14)} PNG</button>
         </div>
       </div>
 
       <!-- Compact Control Bar -->
       <section class="card">
-        <div class="segmented-tabs" style="margin-bottom:12px;">
+        <div class="segmented-tabs" role="tablist" aria-label="Modo do braço" style="margin-bottom:12px;">
           ${[
             ['scales', 'Escalas'],
             ['chords', 'Acordes'],
@@ -129,14 +234,14 @@ export const ModFretboard = {
             ['intervals', 'Intervalos'],
             ['reverse', 'Identificador Reverso'],
           ].map(([id, label]) => `
-            <button class="seg-tab ${this.state.mode === id ? 'active' : ''}" data-fb-mode="${id}">${label}</button>
+            <button type="button" class="seg-tab ${this.state.mode === id ? 'active' : ''}" role="tab" aria-selected="${this.state.mode === id}" data-fb-mode="${id}">${label}</button>
           `).join('')}
         </div>
 
         <div class="sub-controls-row" style="margin-top:0;padding-top:0;border-top:none;">
           ${this.state.mode !== 'reverse' ? `
             <div class="inline-control">
-              <label class="field-label">Tônica</label>
+              <label class="field-label" for="fb-root">Tônica</label>
               <select id="fb-root" class="select-control select-sm">
                 ${Theory.getAllRoots().map((r) => `<option value="${r.pc}" ${r.pc === this.state.rootPc ? 'selected' : ''}>${r.label}</option>`).join('')}
               </select>
@@ -145,7 +250,7 @@ export const ModFretboard = {
 
           ${this.state.mode === 'scales' ? `
             <div class="inline-control">
-              <label class="field-label">Escala</label>
+              <label class="field-label" for="fb-scale">Escala</label>
               <select id="fb-scale" class="select-control select-sm">
                 ${Theory.getScales().map((sc) => `<option value="${sc.id}" ${sc.id === this.state.scaleId ? 'selected' : ''}>${sc.name}</option>`).join('')}
               </select>
@@ -154,7 +259,7 @@ export const ModFretboard = {
 
           ${this.state.mode === 'chords' ? `
             <div class="inline-control">
-              <label class="field-label">Acorde</label>
+              <label class="field-label" for="fb-chord">Acorde</label>
               <select id="fb-chord" class="select-control select-sm">
                 ${Theory.getChordTypes().map((c) => `<option value="${c.id}" ${c.id === this.state.chordTypeId ? 'selected' : ''}>${c.name}</option>`).join('')}
               </select>
@@ -163,7 +268,7 @@ export const ModFretboard = {
 
           ${this.state.mode === 'arpeggios' ? `
             <div class="inline-control">
-              <label class="field-label">Arpejo</label>
+              <label class="field-label" for="fb-arp">Arpejo</label>
               <select id="fb-arp" class="select-control select-sm">
                 ${Theory.getArpeggios().map((a) => `<option value="${a.id}" ${a.id === this.state.arpeggioId ? 'selected' : ''}>${a.name}</option>`).join('')}
               </select>
@@ -171,7 +276,7 @@ export const ModFretboard = {
           ` : ''}
 
           <div class="inline-control">
-            <label class="field-label">Exibir</label>
+            <label class="field-label" for="fb-disp-sel">Exibir</label>
             <select id="fb-disp-sel" class="select-control select-sm">
               <option value="notes" ${this.state.displayMode === 'notes' ? 'selected' : ''}>Notas</option>
               <option value="intervals" ${this.state.displayMode === 'intervals' ? 'selected' : ''}>Intervalos</option>
@@ -182,20 +287,20 @@ export const ModFretboard = {
           </div>
 
           <div class="inline-control">
-            <label class="field-label">Zoom</label>
+            <span class="field-label">Zoom</span>
             <div class="pill-wrap">
-              <button class="pill-btn pill-xs ${this.state.zoomMode === 'full' ? 'active' : ''}" data-zoom="full">0–24</button>
-              <button class="pill-btn pill-xs ${this.state.zoomMode === 'region' ? 'active' : ''}" data-zoom="region">Região</button>
-              <button class="pill-btn pill-xs ${this.state.zoomMode === 'window' ? 'active' : ''}" data-zoom="window">Janela</button>
+              <button type="button" class="pill-btn pill-xs ${this.state.zoomMode === 'full' ? 'active' : ''}" data-zoom="full">0–24</button>
+              <button type="button" class="pill-btn pill-xs ${this.state.zoomMode === 'region' ? 'active' : ''}" data-zoom="region">Região</button>
+              <button type="button" class="pill-btn pill-xs ${this.state.zoomMode === 'window' ? 'active' : ''}" data-zoom="window">Janela</button>
             </div>
           </div>
 
           ${this.state.zoomMode === 'region' ? `
             <div class="inline-control">
-              <label class="field-label">Casas</label>
+              <span class="field-label">Casas</span>
               <div class="pill-wrap">
                 ${['0-5', '0-12', '5-12', '9-16', '12-24'].map((rg) => `
-                  <button class="pill-btn pill-xs ${this.state.regionPreset === rg ? 'active' : ''}" data-reg="${rg}">${rg}</button>
+                  <button type="button" class="pill-btn pill-xs ${this.state.regionPreset === rg ? 'active' : ''}" data-reg="${rg}">${rg}</button>
                 `).join('')}
               </div>
             </div>
@@ -203,11 +308,11 @@ export const ModFretboard = {
 
           ${this.state.zoomMode === 'window' ? `
             <div class="inline-control slider-pair">
-              <label class="field-label">Início: <strong>Casa ${this.state.windowStart}</strong></label>
+              <label class="field-label" for="fb-win-start">Início: <strong id="fb-win-start-val">Casa ${startFret}</strong></label>
               <input type="range" id="fb-win-start" min="0" max="19" value="${this.state.windowStart}">
             </div>
             <div class="inline-control slider-pair">
-              <label class="field-label">Largura: <strong>${this.state.windowSpan} casas</strong></label>
+              <label class="field-label" for="fb-win-span">Janela: <strong id="fb-win-span-val">${startFret}–${endFret} (${effectiveSpan} casas)</strong></label>
               <input type="range" id="fb-win-span" min="5" max="16" value="${this.state.windowSpan}">
             </div>
           ` : ''}
@@ -226,9 +331,9 @@ export const ModFretboard = {
             <span class="legend-dot"><i style="background:#eab308"></i> Sétima</span>
           </div>
           <div class="action-bar">
-            ${this.state.showHeatmap ? `<button id="fb-reset-heat" class="btn btn-ghost btn-xs">${icon('rotateCcw', 12)} Resetar Heatmap</button>` : ''}
-            <button id="fb-play-sel" class="btn btn-secondary btn-xs" ${!this.state.selectedNotes.length ? 'disabled' : ''}>${icon('play', 12)} Tocar Selecionadas (${this.state.selectedNotes.length})</button>
-            <button id="fb-clear-sel" class="btn btn-ghost btn-xs" ${!this.state.selectedNotes.length ? 'disabled' : ''}>${icon('close', 12)} Limpar</button>
+            ${this.state.showHeatmap ? `<button type="button" id="fb-reset-heat" class="btn btn-ghost btn-xs">${icon('rotateCcw', 12)} Resetar Heatmap</button>` : ''}
+            <button type="button" id="fb-play-sel" class="btn btn-secondary btn-xs" ${!this.state.selectedNotes.length ? 'disabled' : ''}>${icon(this.state.isPlayingSelected ? 'stop' : 'play', 12)} ${this.state.isPlayingSelected ? 'Parar' : `Tocar Selecionadas (${this.state.selectedNotes.length})`}</button>
+            <button type="button" id="fb-clear-sel" class="btn btn-ghost btn-xs" ${!this.state.selectedNotes.length ? 'disabled' : ''}>${icon('close', 12)} Limpar</button>
           </div>
         </div>
         ${this.state.selectedNotes.length ? `<div style="margin-top:12px;">${renderPlaybackControlsHTML({ mode: 'chord', bpm: RhythmEngine.bpm, cadence: AudioEngine.chordCadence, idPrefix: 'fb-pb' })}</div>` : ''}
@@ -244,9 +349,9 @@ export const ModFretboard = {
           <div class="pill-wrap">
             ${this.state.selectedNotes.length
               ? this.state.selectedNotes.map((n, i) => `
-                  <span class="note-pill selected-note-chip" data-rm-sel="${i}" title="Clique para remover">
+                  <button type="button" class="note-pill selected-note-chip" data-rm-sel="${i}" title="Clique para remover" aria-label="Remover nota ${n.note} corda ${tuning.strings - n.stringIdx} casa ${n.fret}">
                     ${n.note} <small>C${tuning.strings - n.stringIdx}:f${n.fret}</small> ${icon('close', 11)}
-                  </span>
+                  </button>
                 `).join('')
               : '<span class="muted-text small">Clique nas casas do braço para começar</span>'}
           </div>
@@ -266,12 +371,12 @@ export const ModFretboard = {
                       </div>
                       <div class="match-right">
                         <span class="badge badge-success">${m.confidence}%</span>
-                        <button class="btn btn-ghost btn-xs rev-open-chord" data-r="${m.rootPc}" data-ct="${m.chordTypeId}">Abrir ${icon('arrowRight', 12)}</button>
+                        <button type="button" class="btn btn-ghost btn-xs rev-open-chord" data-r="${m.rootPc}" data-ct="${m.chordTypeId}">Abrir ${icon('arrowRight', 12)}</button>
                       </div>
                     </div>
                   `).join('')}
                 </div>
-              ` : `<p class="muted-text small">Marque pelo menos 2 notas diferentes para identificar acordes.</p>`}
+              ` : `<p class="muted-text small">${uniquePcs < 2 ? 'Marque pelo menos 2 notas diferentes para identificar acordes.' : 'Nenhum acorde conhecido encontrado para esta combinação de notas.'}</p>`}
             </div>
 
             <div class="subcard">
@@ -286,57 +391,36 @@ export const ModFretboard = {
                       </div>
                       <div class="match-right">
                         <span class="badge badge-info">${m.matchPercent}%</span>
-                        <button class="btn btn-ghost btn-xs rev-open-scale" data-r="${m.rootPc}" data-sc="${m.scaleId}">Abrir ${icon('arrowRight', 12)}</button>
+                        <button type="button" class="btn btn-ghost btn-xs rev-open-scale" data-r="${m.rootPc}" data-sc="${m.scaleId}">Abrir ${icon('arrowRight', 12)}</button>
                       </div>
                     </div>
                   `).join('')}
                 </div>
-              ` : `<p class="muted-text small">Marque pelo menos 3 notas diferentes para identificar escalas.</p>`}
+              ` : `<p class="muted-text small">${uniquePcs < 3 ? 'Marque pelo menos 3 notas diferentes para identificar escalas.' : 'Nenhuma escala conhecida contém todas estas notas.'}</p>`}
             </div>
           </div>
         ` : ''}
       </section>
     `;
 
-    renderFretboard(container.querySelector('#main-fretboard-mount'), {
-      id: 'mod-fretboard-svg',
-      tuning,
-      startFret,
-      endFret,
-      displayMode: this.state.displayMode,
-      positions,
-      selectedNotes: this.state.selectedNotes,
-      cagedBoxes,
-      heatmap: this.state.showHeatmap ? Storage.getHeatmap() : null,
-      interactive: true,
-      onFretClick: (noteObj) => {
-        const idx = this.state.selectedNotes.findIndex(
-          (n) => n.stringIdx === noteObj.stringIdx && n.fret === noteObj.fret
-        );
-        if (idx >= 0) {
-          this.state.selectedNotes.splice(idx, 1);
-        } else {
-          if (this.state.mode === 'reverse') {
-            this.state.selectedNotes = this.state.selectedNotes.filter((n) => n.stringIdx !== noteObj.stringIdx);
-          }
-          this.state.selectedNotes.push(noteObj);
-        }
-        this.render(container, app);
-      },
-    });
-
-    this.bindEvents(container, app);
+    this.mountBoardSVG(container, app, tuning, positions, cagedBoxes);
+    this.bindEvents(container, app, tuning, positions, cagedBoxes);
   },
 
-  bindEvents(container, app) {
+  bindEvents(container, app, tuning, positions, cagedBoxes) {
     bindPlaybackControls(container, { mode: 'chord', idPrefix: 'fb-pb' });
 
     container.querySelectorAll('[data-fb-mode]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        this.state.mode = btn.dataset.fbMode;
-        if (this.state.mode === 'intervals') this.state.displayMode = 'intervals';
-        else if (this.state.mode === 'notes') this.state.displayMode = 'notes';
-        else if (this.state.mode === 'reverse') this.state.displayMode = 'selected';
+        const nextMode = btn.dataset.fbMode;
+        const prevMode = this.state.mode;
+        this.state.mode = nextMode;
+        if (nextMode === 'intervals') this.state.displayMode = 'intervals';
+        else if (nextMode === 'notes') this.state.displayMode = 'notes';
+        else if (nextMode === 'reverse') this.state.displayMode = 'selected';
+        else if (prevMode === 'reverse' || this.state.displayMode === 'selected') {
+          this.state.displayMode = 'notes';
+        }
         this.render(container, app);
       });
     });
@@ -377,13 +461,23 @@ export const ModFretboard = {
       this.render(container, app);
     });
 
+    const updateWindowInPlace = () => {
+      const { startFret, endFret } = this.getFretRange();
+      const effSpan = Math.max(1, endFret - startFret + (startFret === 0 ? 0 : 1));
+      const startVal = container.querySelector('#fb-win-start-val');
+      const spanVal = container.querySelector('#fb-win-span-val');
+      if (startVal) startVal.textContent = `Casa ${startFret}`;
+      if (spanVal) spanVal.textContent = `${startFret}–${endFret} (${effSpan} casas)`;
+      this.mountBoardSVG(container, app, tuning, positions, cagedBoxes);
+    };
+
     container.querySelector('#fb-win-start')?.addEventListener('input', (e) => {
       this.state.windowStart = Number(e.target.value);
-      this.render(container, app);
+      updateWindowInPlace();
     });
     container.querySelector('#fb-win-span')?.addEventListener('input', (e) => {
       this.state.windowSpan = Number(e.target.value);
-      this.render(container, app);
+      updateWindowInPlace();
     });
 
     container.querySelector('#fb-toggle-heatmap')?.addEventListener('click', () => {
@@ -402,17 +496,38 @@ export const ModFretboard = {
     });
 
     container.querySelector('#fb-play-sel')?.addEventListener('click', () => {
+      if (this.state.isPlayingSelected) {
+        this.stopPlayback(container);
+        return;
+      }
       const midis = this.state.selectedNotes.slice().sort((a, b) => a.midi - b.midi).map((n) => n.midi);
-      AudioEngine.playChordWithCadence(midis, { bpm: RhythmEngine.bpm, cadence: AudioEngine.chordCadence, loop: false });
+      if (!midis.length) return;
+      this.state.isPlayingSelected = true;
+      const playBtn = container.querySelector('#fb-play-sel');
+      if (playBtn) playBtn.innerHTML = `${icon('stop', 12)} Parar`;
+      AudioEngine.playChordWithCadence(midis, {
+        bpm: RhythmEngine.bpm,
+        cadence: AudioEngine.chordCadence,
+        loop: false,
+        onBeatStep: (stepIdx) => highlightStrumStep(container, 'fb-pb', stepIdx),
+        onEnd: () => {
+          this.state.isPlayingSelected = false;
+          highlightStrumStep(container, 'fb-pb', -1);
+          const btn = container.querySelector('#fb-play-sel');
+          if (btn) btn.innerHTML = `${icon('play', 12)} Tocar Selecionadas (${this.state.selectedNotes.length})`;
+        },
+      });
     });
 
     container.querySelector('#fb-clear-sel')?.addEventListener('click', () => {
+      this.stopPlayback(container);
       this.state.selectedNotes = [];
       this.render(container, app);
     });
 
     container.querySelectorAll('[data-rm-sel]').forEach((el) => {
       el.addEventListener('click', () => {
+        this.stopPlayback(container);
         this.state.selectedNotes.splice(Number(el.dataset.rmSel), 1);
         this.render(container, app);
       });
@@ -425,10 +540,14 @@ export const ModFretboard = {
       btn.addEventListener('click', () => app.navigate('scales', { rootPc: Number(btn.dataset.r), scaleId: btn.dataset.sc }));
     });
 
-    container.querySelector('#fb-export-png')?.addEventListener('click', () => {
+    container.querySelector('#fb-export-png')?.addEventListener('click', async () => {
       const svg = container.querySelector('#mod-fretboard-svg');
-      ExportTools.exportSvgAsPng(svg, 'fretboard-visualizer.png', `Braço 24 Casas (${Theory.getTuning().name})`);
-      app.toast('Braço exportado em PNG!');
+      const ok = await ExportTools.exportSvgAsPng(
+        svg,
+        `${sanitizeFilename(`fretboard-${Theory.getTuning().id}`)}.png`,
+        `Braço 24 Casas (${Theory.getTuning().name})`
+      );
+      app.toast(ok ? 'Braço exportado em PNG!' : 'Não foi possível exportar o PNG.');
     });
   },
 };

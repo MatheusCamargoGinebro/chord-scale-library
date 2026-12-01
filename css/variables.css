@@ -19,7 +19,6 @@
   --text-on-accent: #090d16;
 
   --accent-gold: #f59e0b;
-  --accent-gold-hover: #fbbf24;
   --accent-gold-soft: rgba(245, 158, 11, 0.16);
 
   --accent-blue: #38bdf8;
@@ -55,6 +54,7 @@
   --scroll-thumb-hover: #f59e0b;
 }
 
+/* Light Theme tuned for WCAG AA (>= 4.5:1) contrast on white & subcard backgrounds */
 [data-theme="light"] {
   --bg-app: #f1f5f9;
   --bg-sidebar: #ffffff;
@@ -69,41 +69,50 @@
 
   --text-primary: #0f172a;
   --text-secondary: #334155;
-  --text-muted: #64748b;
+  --text-muted: #475569;
   --text-on-accent: #ffffff;
 
-  --accent-gold: #d97706;
-  --accent-gold-hover: #b45309;
-  --accent-gold-soft: rgba(217, 119, 6, 0.13);
+  --accent-gold: #b45309;
+  --accent-gold-soft: rgba(180, 83, 9, 0.12);
 
-  --accent-blue: #0284c7;
-  --accent-blue-soft: rgba(2, 132, 199, 0.12);
+  --accent-blue: #0369a1;
+  --accent-blue-soft: rgba(3, 105, 161, 0.12);
 
-  --accent-green: #059669;
-  --accent-green-soft: rgba(5, 150, 105, 0.13);
+  --accent-green: #047857;
+  --accent-green-soft: rgba(4, 120, 87, 0.12);
 
   --accent-red: #dc2626;
   --accent-red-soft: rgba(220, 38, 38, 0.12);
 
-  --accent-pink: #db2777;
+  --accent-pink: #be185d;
   --accent-purple: #7c3aed;
   --accent-purple-soft: rgba(124, 58, 237, 0.12);
   --accent-purple-text: #6d28d9;
 
   --shadow-card: 0 4px 18px rgba(15, 23, 42, 0.06);
-  --shadow-glow: 0 0 0 1px rgba(217, 119, 6, 0.48), 0 6px 18px rgba(217, 119, 6, 0.12);
+  --shadow-glow: 0 0 0 1px rgba(180, 83, 9, 0.48), 0 6px 18px rgba(180, 83, 9, 0.12);
 
   --scroll-track: #e2e8f0;
   --scroll-thumb: #94a3b8;
-  --scroll-thumb-hover: #d97706;
+  --scroll-thumb-hover: #b45309;
+}
+
+[hidden] {
+  display: none !important;
 }
 
 *,
 *::before,
 *::after {
   box-sizing: border-box;
-  scrollbar-width: thin;
-  scrollbar-color: var(--scroll-thumb) var(--scroll-track);
+}
+
+/* Use standard scrollbar properties only where ::-webkit-scrollbar is unsupported (e.g. Firefox) */
+@supports not selector(::-webkit-scrollbar) {
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--scroll-thumb) var(--scroll-track);
+  }
 }
 
 /* Custom Sleek Scrollbars (Vertical & Horizontal) matching Dark & Light Themes */
@@ -142,7 +151,7 @@ html, body {
   line-height: 1.5;
 }
 
-button, input, select {
+button, input, select, textarea {
   font-family: inherit;
   color: var(--text-primary);
 }
@@ -154,7 +163,10 @@ button {
 
 button:focus-visible,
 input:focus-visible,
-select:focus-visible {
+select:focus-visible,
+textarea:focus-visible,
+a:focus-visible,
+[tabindex]:focus-visible {
   outline: 2px solid var(--accent-gold);
   outline-offset: 2px;
 }
@@ -162,4 +174,15 @@ select:focus-visible {
 code {
   font-family: var(--font-mono);
   font-size: 0.9em;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }

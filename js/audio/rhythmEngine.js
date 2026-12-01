@@ -1,5 +1,7 @@
 /**
  * Precision Web Audio Metronome (Multi-Meter & Subdivisions) + 16-Step Drum Machine
+ * Includes background-tab catch-up protection, shared compressor routing, clean node
+ * disconnection, phase-locked metronome/drum clocks, and instant lookahead mute on stop.
  */
 
 import { AudioEngine } from './audioEngine.js';
@@ -67,6 +69,8 @@ export const DRUM_PRESETS = {
   },
 };
 
+const MAX_CATCHUP_LAG_SEC = 0.25;
+
 class RhythmEngineClass {
   constructor() {
     this.bpm = 104;
@@ -74,20 +78,69 @@ class RhythmEngineClass {
     this.drumsOn = false;
     this.metroRhythmId = '4_4';
 
-    // Drum scheduler state (16th notes)
     this.currentStep = 0;
     this.nextDrumTime = 0;
     this.drumTimerId = null;
 
-    // Dedicated Metronome scheduler state (supports any meter & subdivision cleanly)
     this.metroTick = 0;
     this.nextMetroTime = 0;
     this.metroTimerId = null;
+
+    this.metroUiTimers = new Set();
+    this.drumUiTimers = new Set();
+    this.metroGen = 0;
+    this.drumGen = 0;
+
+    // Dedicated per-subsystem gain buses so stop/rhythm-switch instantly silences lookahead events
+    this.metroBus = null;
+    this.drumBus = null;
 
     this.listeners = new Set();
     this.tapTimes = [];
     this.pattern = this.clonePreset('rock');
     this.presetKey = 'rock';
+  }
+
+  getDestination() {
+    return AudioEngine.compressor || AudioEngine.masterGain;
+  }
+
+  ensureMetroBus(ctx) {
+    if (!this.metroBus) {
+      this.metroBus = ctx.createGain();
+      this.metroBus.gain.value = 1.0;
+      this.metroBus.connect(this.getDestination());
+    }
+    return this.metroBus;
+  }
+
+  ensureDrumBus(ctx) {
+    if (!this.drumBus) {
+      this.drumBus = ctx.createGain();
+      this.drumBus.gain.value = 0.85;
+      this.drumBus.connect(this.getDestination());
+    }
+    return this.drumBus;
+  }
+
+  resetBus(kind) {
+    const ctx = AudioEngine.ctx;
+    const oldBus = kind === 'metro' ? this.metroBus : this.drumBus;
+    if (oldBus && ctx) {
+      try {
+        const t = ctx.currentTime;
+        oldBus.gain.cancelScheduledValues(t);
+        oldBus.gain.setTargetAtTime(0.0001, t, 0.005);
+        setTimeout(() => { try { oldBus.disconnect(); } catch {} }, 40);
+      } catch {}
+    }
+    if (kind === 'metro') this.metroBus = null;
+    else this.drumBus = null;
+  }
+
+  clearUiTimers(set) {
+    set.forEach((id) => clearTimeout(id));
+    set.clear();
   }
 
   getMetronomeRhythm() {
@@ -99,8 +152,13 @@ class RhythmEngineClass {
     this.metroRhythmId = id;
     this.metroTick = 0;
     if (this.metronomeOn) {
+      this.metroGen++;
+      this.clearUiTimers(this.metroUiTimers);
+      this.resetBus('metro');
       const ctx = AudioEngine.ensureContext();
-      this.nextMetroTime = ctx.currentTime + 0.04;
+      this.nextMetroTime = this.drumsOn && this.nextDrumTime > ctx.currentTime
+        ? this.nextDrumTime
+        : ctx.currentTime + 0.04;
     }
     this.emit('metroRhythm', this.getMetronomeRhythm());
   }
@@ -119,7 +177,7 @@ class RhythmEngineClass {
     if (!DRUM_PRESETS[key]) return;
     this.presetKey = key;
     this.pattern = this.clonePreset(key);
-    this.bpm = DRUM_PRESETS[key].bpm;
+    this.setBpm(DRUM_PRESETS[key].bpm);
     this.emit('preset', { key, bpm: this.bpm, pattern: this.pattern });
   }
 
@@ -130,7 +188,9 @@ class RhythmEngineClass {
   }
 
   setBpm(bpm) {
-    this.bpm = Math.max(40, Math.min(220, Math.round(bpm)));
+    const num = Number(bpm);
+    if (!Number.isFinite(num)) return;
+    this.bpm = Math.max(40, Math.min(220, Math.round(num)));
     this.emit('bpm', this.bpm);
   }
 
@@ -155,7 +215,13 @@ class RhythmEngineClass {
   }
 
   emit(type, payload) {
-    this.listeners.forEach((fn) => fn(type, payload));
+    this.listeners.forEach((fn) => {
+      try {
+        fn(type, payload);
+      } catch (err) {
+        console.error('RhythmEngine listener error:', err);
+      }
+    });
   }
 
   isRunning() {
@@ -197,26 +263,38 @@ class RhythmEngineClass {
   syncSchedulers() {
     const ctx = (this.metronomeOn || this.drumsOn) ? AudioEngine.ensureContext() : null;
 
-    // Metronome scheduler
     if (this.metronomeOn && !this.metroTimerId) {
+      this.metroGen++;
       this.metroTick = 0;
-      this.nextMetroTime = ctx.currentTime + 0.04;
+      // Phase-lock to running drum clock when possible
+      this.nextMetroTime = this.drumsOn && this.drumTimerId && this.nextDrumTime > ctx.currentTime
+        ? this.nextDrumTime
+        : ctx.currentTime + 0.04;
       this.metroTimerId = setInterval(() => this.metroScheduler(), 25);
     } else if (!this.metronomeOn && this.metroTimerId) {
       clearInterval(this.metroTimerId);
       this.metroTimerId = null;
+      this.metroGen++;
+      this.clearUiTimers(this.metroUiTimers);
+      this.resetBus('metro');
       this.metroTick = 0;
       this.emit('metroBeat', -1);
     }
 
-    // Drum scheduler
     if (this.drumsOn && !this.drumTimerId) {
+      this.drumGen++;
       this.currentStep = 0;
-      this.nextDrumTime = ctx.currentTime + 0.04;
+      // Phase-lock to running metronome clock when possible
+      this.nextDrumTime = this.metronomeOn && this.metroTimerId && this.nextMetroTime > ctx.currentTime
+        ? this.nextMetroTime
+        : ctx.currentTime + 0.04;
       this.drumTimerId = setInterval(() => this.drumScheduler(), 25);
     } else if (!this.drumsOn && this.drumTimerId) {
       clearInterval(this.drumTimerId);
       this.drumTimerId = null;
+      this.drumGen++;
+      this.clearUiTimers(this.drumUiTimers);
+      this.resetBus('drum');
       this.currentStep = 0;
       this.emit('step', -1);
     }
@@ -229,25 +307,39 @@ class RhythmEngineClass {
     const totalTicks = rhythm.beats * rhythm.sub;
     const secPerTick = ((60 / this.bpm) * rhythm.beatUnit) / rhythm.sub;
 
-    while (this.nextMetroTime < ctx.currentTime + lookahead) {
-      const hSec = AudioEngine.humanize ? (AudioEngine.getHumanizeDelayMs(secPerTick * 1000) / 1000) : 0;
+    // Catch-up protection: if tab was backgrounded/throttled, discard stale beats instead of blasting all at once
+    if (ctx.currentTime - this.nextMetroTime > MAX_CATCHUP_LAG_SEC) {
+      this.nextMetroTime = ctx.currentTime + 0.04;
+    }
+
+    const gen = this.metroGen;
+    let guard = 0;
+    while (this.nextMetroTime < ctx.currentTime + lookahead && guard < 8) {
+      guard++;
+      // When drums are also active, keep metronome on the straight grid so both don't flam apart
+      const hSec = (AudioEngine.humanize && !this.drumsOn)
+        ? (AudioEngine.getHumanizeDelayMs(secPerTick * 1000) / 1000)
+        : 0;
       const fireTime = Math.max(ctx.currentTime + 0.004, this.nextMetroTime + hSec);
-      this.scheduleMetroTick(this.metroTick, rhythm, fireTime);
+      this.scheduleMetroTick(this.metroTick, rhythm, fireTime, gen);
       this.nextMetroTime += secPerTick;
       this.metroTick = (this.metroTick + 1) % totalTicks;
     }
   }
 
-  scheduleMetroTick(tick, rhythm, time) {
+  scheduleMetroTick(tick, rhythm, time, gen) {
     const ctx = AudioEngine.ctx;
     const beatIdx = Math.floor(tick / rhythm.sub);
     const isSub = (tick % rhythm.sub) !== 0;
 
     if (!isSub) {
       const delayMs = Math.max(0, (time - ctx.currentTime) * 1000);
-      setTimeout(() => {
-        if (this.metronomeOn) this.emit('metroBeat', beatIdx);
+      let tid;
+      tid = setTimeout(() => {
+        this.metroUiTimers.delete(tid);
+        if (this.metronomeOn && gen === this.metroGen) this.emit('metroBeat', beatIdx);
       }, delayMs);
+      this.metroUiTimers.add(tid);
     }
 
     if (AudioEngine.muted) return;
@@ -263,22 +355,34 @@ class RhythmEngineClass {
   drumScheduler() {
     const ctx = AudioEngine.ensureContext();
     const lookahead = 0.1;
-    while (this.nextDrumTime < ctx.currentTime + lookahead) {
+
+    // Catch-up protection after tab suspend/throttle
+    if (ctx.currentTime - this.nextDrumTime > MAX_CATCHUP_LAG_SEC) {
+      this.nextDrumTime = ctx.currentTime + 0.04;
+    }
+
+    const gen = this.drumGen;
+    let guard = 0;
+    while (this.nextDrumTime < ctx.currentTime + lookahead && guard < 8) {
+      guard++;
       const secondsPer16th = (60 / this.bpm) / 4;
       const hSec = AudioEngine.humanize ? (AudioEngine.getHumanizeDelayMs(secondsPer16th * 1000) / 1000) : 0;
       const fireTime = Math.max(ctx.currentTime + 0.004, this.nextDrumTime + hSec);
-      this.scheduleDrumStep(this.currentStep, fireTime);
+      this.scheduleDrumStep(this.currentStep, fireTime, gen);
       this.nextDrumTime += secondsPer16th;
       this.currentStep = (this.currentStep + 1) % 16;
     }
   }
 
-  scheduleDrumStep(step, time) {
+  scheduleDrumStep(step, time, gen) {
     const ctx = AudioEngine.ctx;
     const delayMs = Math.max(0, (time - ctx.currentTime) * 1000);
-    setTimeout(() => {
-      if (this.drumsOn) this.emit('step', step);
+    let tid;
+    tid = setTimeout(() => {
+      this.drumUiTimers.delete(tid);
+      if (this.drumsOn && gen === this.drumGen) this.emit('step', step);
     }, delayMs);
+    this.drumUiTimers.add(tid);
 
     if (AudioEngine.muted) return;
 
@@ -290,37 +394,41 @@ class RhythmEngineClass {
 
   playClick(time, level = 'beat') {
     const ctx = AudioEngine.ctx;
+    const bus = this.ensureMetroBus(ctx);
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
     osc.type = level === 'sub' ? 'sine' : 'triangle';
 
     const cfg = {
-      strong:  { freq: 1580, amp: 0.28, dur: 0.048 },
-      accent2: { freq: 1260, amp: 0.21, dur: 0.044 },
-      beat:    { freq: 980,  amp: 0.16, dur: 0.040 },
-      sub:     { freq: 720,  amp: 0.085, dur: 0.028 },
-    }[level] || { freq: 980, amp: 0.16, dur: 0.04 };
+      strong:  { freq: 1580, amp: 0.24, dur: 0.048 },
+      accent2: { freq: 1260, amp: 0.18, dur: 0.044 },
+      beat:    { freq: 980,  amp: 0.14, dur: 0.040 },
+      sub:     { freq: 720,  amp: 0.075, dur: 0.028 },
+    }[level] || { freq: 980, amp: 0.14, dur: 0.04 };
 
     osc.frequency.setValueAtTime(cfg.freq, time);
     gain.gain.setValueAtTime(cfg.amp, time);
     gain.gain.exponentialRampToValueAtTime(0.001, time + cfg.dur);
     osc.connect(gain);
-    gain.connect(AudioEngine.masterGain);
+    gain.connect(bus);
+    osc.onended = () => { try { gain.disconnect(); } catch {} };
     osc.start(time);
     osc.stop(time + cfg.dur + 0.01);
   }
 
   playKick(time) {
     const ctx = AudioEngine.ctx;
+    const bus = this.ensureDrumBus(ctx);
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
     osc.type = 'sine';
     osc.frequency.setValueAtTime(145, time);
     osc.frequency.exponentialRampToValueAtTime(42, time + 0.13);
-    gain.gain.setValueAtTime(0.55, time);
+    gain.gain.setValueAtTime(0.46, time);
     gain.gain.exponentialRampToValueAtTime(0.001, time + 0.26);
     osc.connect(gain);
-    gain.connect(AudioEngine.masterGain);
+    gain.connect(bus);
+    osc.onended = () => { try { gain.disconnect(); } catch {} };
     osc.start(time);
     osc.stop(time + 0.27);
   }
@@ -338,17 +446,18 @@ class RhythmEngineClass {
 
   playSnare(time) {
     const ctx = AudioEngine.ctx;
+    const bus = this.ensureDrumBus(ctx);
     const src = ctx.createBufferSource();
     src.buffer = this.getNoiseBuffer(ctx);
     const filter = ctx.createBiquadFilter();
     filter.type = 'highpass';
     filter.frequency.value = 1100;
     const gain = ctx.createGain();
-    gain.gain.setValueAtTime(0.28, time);
+    gain.gain.setValueAtTime(0.24, time);
     gain.gain.exponentialRampToValueAtTime(0.001, time + 0.13);
     src.connect(filter);
     filter.connect(gain);
-    gain.connect(AudioEngine.masterGain);
+    gain.connect(bus);
     src.onended = () => { try { filter.disconnect(); gain.disconnect(); } catch {} };
     src.start(time);
     src.stop(time + 0.14);
@@ -358,10 +467,10 @@ class RhythmEngineClass {
     osc.type = 'triangle';
     osc.frequency.setValueAtTime(195, time);
     osc.frequency.exponentialRampToValueAtTime(105, time + 0.08);
-    og.gain.setValueAtTime(0.22, time);
+    og.gain.setValueAtTime(0.19, time);
     og.gain.exponentialRampToValueAtTime(0.001, time + 0.09);
     osc.connect(og);
-    og.connect(AudioEngine.masterGain);
+    og.connect(bus);
     osc.onended = () => { try { og.disconnect(); } catch {} };
     osc.start(time);
     osc.stop(time + 0.1);
@@ -369,17 +478,18 @@ class RhythmEngineClass {
 
   playHiHat(time) {
     const ctx = AudioEngine.ctx;
+    const bus = this.ensureDrumBus(ctx);
     const src = ctx.createBufferSource();
     src.buffer = this.getNoiseBuffer(ctx);
     const filter = ctx.createBiquadFilter();
     filter.type = 'highpass';
     filter.frequency.value = 7200;
     const gain = ctx.createGain();
-    gain.gain.setValueAtTime(0.14, time);
+    gain.gain.setValueAtTime(0.12, time);
     gain.gain.exponentialRampToValueAtTime(0.001, time + 0.05);
     src.connect(filter);
     filter.connect(gain);
-    gain.connect(AudioEngine.masterGain);
+    gain.connect(bus);
     src.onended = () => { try { filter.disconnect(); gain.disconnect(); } catch {} };
     src.start(time);
     src.stop(time + 0.055);
@@ -387,6 +497,7 @@ class RhythmEngineClass {
 
   playRide(time) {
     const ctx = AudioEngine.ctx;
+    const bus = this.ensureDrumBus(ctx);
     const src = ctx.createBufferSource();
     src.buffer = this.getNoiseBuffer(ctx);
     const filter = ctx.createBiquadFilter();
@@ -394,11 +505,11 @@ class RhythmEngineClass {
     filter.frequency.value = 5400;
     filter.Q.value = 1.6;
     const gain = ctx.createGain();
-    gain.gain.setValueAtTime(0.13, time);
+    gain.gain.setValueAtTime(0.11, time);
     gain.gain.exponentialRampToValueAtTime(0.001, time + 0.22);
     src.connect(filter);
     filter.connect(gain);
-    gain.connect(AudioEngine.masterGain);
+    gain.connect(bus);
     src.onended = () => { try { filter.disconnect(); gain.disconnect(); } catch {} };
     src.start(time);
     src.stop(time + 0.24);

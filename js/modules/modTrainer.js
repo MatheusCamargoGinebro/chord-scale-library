@@ -1,22 +1,33 @@
 /**
  * Module 8: Interactive Music Trainer / Quiz (Treinador Interativo)
- * Crisp SVG icons, clean HUD, visual + audio questions & performance history.
+ * Clean timer unmount, visible scale quiz dots, properly delayed interval harmony,
+ * tuning-aware question regeneration, XSS-safe history & accessibility.
  */
 
 import { Theory } from '../core/theory.js';
 import { ChordEngine } from '../core/chordEngine.js';
 import { ScaleEngine } from '../core/scaleEngine.js';
 import { Storage } from '../core/storage.js';
+import { escapeHtml } from '../core/sanitize.js';
 import { AudioEngine } from '../audio/audioEngine.js';
 import { renderFretboard } from '../ui/fretboard.js';
 import { renderVerticalChordSVG } from '../ui/chordDiagram.js';
 import { icon } from '../ui/icons.js';
+
+const QUIZ_MODE_LABELS = {
+  note: 'Notas',
+  chord: 'Acordes',
+  scale: 'Escalas',
+  interval: 'Intervalos',
+  mixed: 'Misto',
+};
 
 export const ModTrainer = {
   id: 'trainer',
   state: {
     quizType: 'note',
     question: null,
+    questionTuningId: null,
     answered: null,
     correct: 0,
     wrong: 0,
@@ -27,10 +38,26 @@ export const ModTrainer = {
     timerId: null,
   },
 
+  unmount() {
+    this.stopTimer();
+    AudioEngine.stopSequence();
+  },
+
+  stopTimer() {
+    if (this.state.timerId) {
+      clearInterval(this.state.timerId);
+      this.state.timerId = null;
+    }
+  },
+
   startTimer(container) {
-    if (this.state.timerId) clearInterval(this.state.timerId);
+    this.stopTimer();
     if (!this.state.startedAt) this.state.startedAt = Date.now();
     this.state.timerId = setInterval(() => {
+      if (!container.isConnected) {
+        this.stopTimer();
+        return;
+      }
       this.state.elapsedSec = Math.floor((Date.now() - this.state.startedAt) / 1000);
       const el = container.querySelector('#quiz-timer-val');
       if (el) el.textContent = this.formatTime(this.state.elapsedSec);
@@ -38,8 +65,9 @@ export const ModTrainer = {
   },
 
   formatTime(sec) {
-    const m = String(Math.floor(sec / 60)).padStart(2, '0');
-    const s = String(sec % 60).padStart(2, '0');
+    const clean = Number.isFinite(Number(sec)) ? Math.max(0, Math.floor(Number(sec))) : 0;
+    const m = String(Math.floor(clean / 60)).padStart(2, '0');
+    const s = String(clean % 60).padStart(2, '0');
     return `${m}:${s}`;
   },
 
@@ -58,6 +86,7 @@ export const ModTrainer = {
 
   generateQuestion() {
     const tuning = Theory.getTuning();
+    this.state.questionTuningId = tuning.id;
     const types = ['note', 'chord', 'scale', 'interval'];
     const actualType = this.state.quizType === 'mixed' ? this.pickRandom(types) : this.state.quizType;
 
@@ -81,25 +110,36 @@ export const ModTrainer = {
           kind: 'fretboard',
           positions: [{ stringIdx, fret, note: '?', short: '?', degree: '?', customColor: '#f59e0b', isRoot: true }],
         },
-        play: () => AudioEngine.playNote(midi, 1.8),
+        play: () => {
+          AudioEngine.stopSequence();
+          AudioEngine.playNote(midi, 1.8);
+        },
       };
     }
 
     if (actualType === 'chord') {
-      const rootPc = Math.floor(Math.random() * 12);
       const pool = ['maj', 'min', '7', 'maj7', 'm7', 'sus2', 'sus4', 'dim', 'aug', 'add9'];
-      const typeId = this.pickRandom(pool);
-      const voicing = ChordEngine.getVoicings(rootPc, typeId, tuning)[0];
+      let rootPc = Math.floor(Math.random() * 12);
+      let typeId = this.pickRandom(pool);
+      let voicing = ChordEngine.getVoicings(rootPc, typeId, tuning)[0] || null;
+      // Retry to guarantee a playable voicing in alternative tunings
+      for (let attempt = 0; !voicing && attempt < 12; attempt++) {
+        rootPc = Math.floor(Math.random() * 12);
+        typeId = this.pickRandom(pool);
+        voicing = ChordEngine.getVoicings(rootPc, typeId, tuning)[0] || null;
+      }
       const ct = Theory.getChordType(typeId);
-      const correctLabel = `${Theory.pcToNote(rootPc, false)}${ct.symbol}`;
+      // Use identical spelling as the chord diagram (baseSymbol) to prevent A# vs Bb contradiction
+      const correctLabel = Theory.getChordDisplayName(rootPc, typeId);
 
       const distractors = new Set([correctLabel]);
       while (distractors.size < 4) {
         const altType = this.pickRandom(pool);
         const altRoot = Math.random() > 0.4 ? rootPc : Math.floor(Math.random() * 12);
-        distractors.add(`${Theory.pcToNote(altRoot, false)}${Theory.getChordType(altType).symbol}`);
+        distractors.add(Theory.getChordDisplayName(altRoot, altType));
       }
 
+      const fallbackMidis = ct.intervals.map((iv) => 48 + rootPc + iv);
       return {
         type: 'chord',
         prompt: 'Qual é este acorde?',
@@ -108,7 +148,9 @@ export const ModTrainer = {
         explanation: `${correctLabel} (${ct.name}) possui fórmula ${ct.formula} com notas ${Theory.getChordNotes(rootPc, typeId).map((n) => n.note).join(' - ')}.`,
         visual: { kind: 'chord', voicing },
         play: () => {
-          if (voicing) AudioEngine.playChord(voicing.stringNotes.filter((n) => !n.muted).map((n) => n.midi), { strumMs: 32 });
+          AudioEngine.stopSequence();
+          const midis = voicing ? voicing.stringNotes.filter((n) => !n.muted).map((n) => n.midi) : fallbackMidis;
+          AudioEngine.playChord(midis, { strumMs: 32 });
         },
       };
     }
@@ -118,7 +160,8 @@ export const ModTrainer = {
       const pool = ['major', 'natural_minor', 'pentatonic_minor', 'pentatonic_major', 'blues', 'dorian', 'mixolydian', 'phrygian', 'lydian', 'harmonic_minor'];
       const scId = this.pickRandom(pool);
       const sc = Theory.getScale(scId);
-      const rootName = Theory.pcToNote(rootPc, false);
+      const useFlats = Theory.useFlatsForRoot(rootPc, sc.intervals);
+      const rootName = Theory.pcToNote(rootPc, useFlats);
       const correctLabel = `${rootName} ${sc.name}`;
 
       const distractors = new Set([correctLabel]);
@@ -140,17 +183,30 @@ export const ModTrainer = {
       };
     }
 
+    // Interval question — guarantee both notes stay strictly within rendered fretboard (0..14)
     const s1 = Math.floor(Math.random() * Math.max(1, tuning.strings - 2));
-    const f1 = 2 + Math.floor(Math.random() * 8);
-    const midi1 = Theory.getFretMidi(s1, f1, tuning);
     const targetIv = 1 + Math.floor(Math.random() * 11);
+    const maxF1 = Math.max(1, 14 - targetIv);
+    const f1 = 1 + Math.floor(Math.random() * Math.min(7, maxF1));
+    const midi1 = Theory.getFretMidi(s1, f1, tuning);
     const midi2 = midi1 + targetIv;
 
     let s2 = s1 + 1;
     let f2 = midi2 - tuning.midi[s2];
-    if (f2 < 0 || f2 > 15) {
-      s2 = s1;
-      f2 = f1 + targetIv;
+    if (f2 < 0 || f2 > 14) {
+      if (s1 + 2 < tuning.strings) {
+        const f3 = midi2 - tuning.midi[s1 + 2];
+        if (f3 >= 0 && f3 <= 14) {
+          s2 = s1 + 2;
+          f2 = f3;
+        } else {
+          s2 = s1;
+          f2 = Math.min(14, f1 + targetIv);
+        }
+      } else {
+        s2 = s1;
+        f2 = Math.min(14, f1 + targetIv);
+      }
     }
 
     const ivInfo = Theory.getIntervalInfo(targetIv);
@@ -175,15 +231,18 @@ export const ModTrainer = {
         ],
       },
       play: () => {
-        AudioEngine.playNote(midi1, 1.2, 0);
-        AudioEngine.playNote(midi2, 1.4, 0.45);
-        AudioEngine.playChord([midi1, midi2], { strumMs: 12, duration: 1.5 });
+        AudioEngine.stopSequence();
+        // Melodic first (t=0s, t=0.45s), then harmonic dyad (t=1.05s) without overlapping t=0s!
+        AudioEngine.playNote(midi1, 0.9, 0);
+        AudioEngine.playNote(midi2, 0.9, 0.45);
+        AudioEngine.playChord([midi1, midi2], { strumMs: 12, duration: 1.5, delaySec: 1.05 });
       },
     };
   },
 
   render(container, app) {
-    if (!this.state.question) {
+    const curTuning = Theory.getTuning();
+    if (!this.state.question || this.state.questionTuningId !== curTuning.id) {
       this.state.question = this.generateQuestion();
       this.state.answered = null;
     }
@@ -201,14 +260,14 @@ export const ModTrainer = {
           <p class="module-subtitle">Desenvolva leitura do braço e percepção auditiva com estatísticas salvas.</p>
         </div>
         <div class="action-bar">
-          <button id="quiz-save-session" class="btn btn-secondary btn-sm" ${total === 0 ? 'disabled' : ''}>${icon('check', 14)} Salvar Sessão</button>
-          <button id="quiz-reset-session" class="btn btn-ghost btn-sm">${icon('rotateCcw', 14)} Reiniciar</button>
+          <button type="button" id="quiz-save-session" class="btn btn-secondary btn-sm" ${total === 0 ? 'disabled' : ''}>${icon('check', 14)} Salvar Sessão</button>
+          <button type="button" id="quiz-reset-session" class="btn btn-ghost btn-sm">${icon('rotateCcw', 14)} Reiniciar</button>
         </div>
       </div>
 
       <section class="card">
         <div class="controls-split" style="margin-bottom:0;">
-          <div class="segmented-tabs compact">
+          <div class="segmented-tabs compact" role="tablist" aria-label="Tipo de exercício">
             ${[
               ['note', 'Notas'],
               ['chord', 'Acordes'],
@@ -216,23 +275,23 @@ export const ModTrainer = {
               ['interval', 'Intervalos'],
               ['mixed', 'Misto'],
             ].map(([id, label]) => `
-              <button class="seg-tab ${this.state.quizType === id ? 'active' : ''}" data-qtype="${id}">${id === 'mixed' ? icon('shuffle', 13) : ''} ${label}</button>
+              <button type="button" role="tab" aria-selected="${this.state.quizType === id}" class="seg-tab ${this.state.quizType === id ? 'active' : ''}" data-qtype="${id}">${id === 'mixed' ? icon('shuffle', 13) : ''} ${label}</button>
             `).join('')}
           </div>
           <div class="quiz-hud">
-            <span class="hud-chip good icon-label">${icon('check', 13)} ${this.state.correct}</span>
-            <span class="hud-chip bad icon-label">${icon('close', 13)} ${this.state.wrong}</span>
-            <span class="hud-chip info">${acc}%</span>
-            <span class="hud-chip gold icon-label">${icon('flame', 13)} ${this.state.streak}</span>
-            <span class="hud-chip mono icon-label">${icon('clock', 13)} <span id="quiz-timer-val">${this.formatTime(this.state.elapsedSec)}</span></span>
+            <span class="hud-chip good icon-label" title="Acertos">${icon('check', 13)} ${this.state.correct}</span>
+            <span class="hud-chip bad icon-label" title="Erros">${icon('close', 13)} ${this.state.wrong}</span>
+            <span class="hud-chip info" title="Precisão">${acc}%</span>
+            <span class="hud-chip gold icon-label" title="Sequência atual">${icon('flame', 13)} ${this.state.streak}</span>
+            <span class="hud-chip mono-text icon-label" title="Tempo de sessão">${icon('clock', 13)} <span id="quiz-timer-val">${this.formatTime(this.state.elapsedSec)}</span></span>
           </div>
         </div>
       </section>
 
       <section class="card quiz-stage-card">
         <div class="quiz-stage-head">
-          <h3 class="section-title">${q.prompt}</h3>
-          <button id="quiz-replay-audio" class="btn btn-primary btn-sm">${icon('volumeOn', 14)} Ouvir Áudio</button>
+          <h3 class="section-title">${escapeHtml(q.prompt)}</h3>
+          <button type="button" id="quiz-replay-audio" class="btn btn-primary btn-sm">${icon('volumeOn', 14)} Ouvir Áudio</button>
         </div>
 
         <div class="quiz-visual-box" id="quiz-visual-mount"></div>
@@ -245,7 +304,7 @@ export const ModTrainer = {
               else if (opt === this.state.answered.selected) cls = 'opt-wrong';
             }
             return `
-              <button class="quiz-opt-btn ${cls}" data-opt="${opt}" ${this.state.answered ? 'disabled' : ''}>${opt}</button>
+              <button type="button" class="quiz-opt-btn ${cls}" data-opt="${escapeHtml(opt)}" ${this.state.answered ? 'disabled' : ''}>${escapeHtml(opt)}</button>
             `;
           }).join('')}
         </div>
@@ -253,10 +312,10 @@ export const ModTrainer = {
         ${this.state.answered ? `
           <div class="quiz-feedback ${this.state.answered.isCorrect ? 'good' : 'bad'}">
             <div>
-              <strong class="icon-label">${icon(this.state.answered.isCorrect ? 'check' : 'close', 15)} ${this.state.answered.isCorrect ? 'Resposta Correta!' : `Correta: ${q.correctAnswer}`}</strong>
-              <p class="small" style="margin-top:4px;">${q.explanation}</p>
+              <strong class="icon-label">${icon(this.state.answered.isCorrect ? 'check' : 'close', 15)} ${this.state.answered.isCorrect ? 'Resposta Correta!' : `Correta: ${escapeHtml(q.correctAnswer)}`}</strong>
+              <p class="small" style="margin-top:4px;">${escapeHtml(q.explanation)}</p>
             </div>
-            <button id="quiz-next" class="btn btn-primary">Próxima ${icon('arrowRight', 14)}</button>
+            <button type="button" id="quiz-next" class="btn btn-primary">Próxima ${icon('arrowRight', 14)}</button>
           </div>
         ` : ''}
       </section>
@@ -264,7 +323,7 @@ export const ModTrainer = {
       <section class="card">
         <div class="card-header-row">
           <h3 class="section-title">Histórico de Desempenho</h3>
-          ${stats.sessions.length ? `<button id="quiz-clear-hist" class="btn btn-ghost btn-xs">${icon('trash', 12)} Limpar</button>` : ''}
+          ${stats.sessions.length ? `<button type="button" id="quiz-clear-hist" class="btn btn-ghost btn-xs">${icon('trash', 12)} Limpar</button>` : ''}
         </div>
         <div class="stats-summary-grid">
           <div class="stat-tile"><span>Acertos</span><strong class="text-green">${stats.totalCorrect}</strong></div>
@@ -274,39 +333,54 @@ export const ModTrainer = {
         </div>
 
         ${stats.sessions.length ? `
-          <table class="data-table" style="margin-top:14px;">
-            <thead>
-              <tr><th>Data</th><th>Modo</th><th>Acertos</th><th>Erros</th><th>Precisão</th><th>Tempo</th></tr>
-            </thead>
-            <tbody>
-              ${stats.sessions.slice(0, 8).map((s) => `
-                <tr>
-                  <td>${new Date(s.date).toLocaleDateString('pt-BR')} ${new Date(s.date).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}</td>
-                  <td><span class="badge badge-info">${s.mode}</span></td>
-                  <td class="text-green"><strong>${s.correct}</strong></td>
-                  <td class="text-red">${s.wrong}</td>
-                  <td><strong>${s.accuracy}%</strong></td>
-                  <td><code>${this.formatTime(s.durationSec)}</code></td>
-                </tr>
-              `).join('')}
-            </tbody>
-          </table>
+          <div class="table-scroll" style="margin-top:14px;">
+            <table class="data-table">
+              <thead>
+                <tr><th>Data</th><th>Modo</th><th>Acertos</th><th>Erros</th><th>Precisão</th><th>Tempo</th></tr>
+              </thead>
+              <tbody>
+                ${stats.sessions.slice(0, 8).map((s) => {
+                  const d = new Date(Number(s.date) || Date.now());
+                  const dateStr = Number.isNaN(d.getTime()) ? '—' : `${d.toLocaleDateString('pt-BR')} ${d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}`;
+                  const modeLabel = QUIZ_MODE_LABELS[s.mode] || String(s.mode || 'Quiz');
+                  return `
+                    <tr>
+                      <td>${escapeHtml(dateStr)}</td>
+                      <td><span class="badge badge-info">${escapeHtml(modeLabel)}</span></td>
+                      <td class="text-green"><strong>${Number(s.correct) || 0}</strong></td>
+                      <td class="text-red">${Number(s.wrong) || 0}</td>
+                      <td><strong>${Number(s.accuracy) || 0}%</strong></td>
+                      <td><code>${this.formatTime(s.durationSec)}</code></td>
+                    </tr>
+                  `;
+                }).join('')}
+              </tbody>
+            </table>
+          </div>
         ` : `<p class="muted-text small" style="margin-top:12px;">Clique em <strong>Salvar Sessão</strong> após responder algumas perguntas para registrar seu progresso.</p>`}
       </section>
     `;
 
     const visMount = container.querySelector('#quiz-visual-mount');
     if (q.visual.kind === 'chord' && q.visual.voicing) {
-      const masked = { ...q.visual.voicing, symbol: this.state.answered ? q.visual.voicing.symbol : '???' };
+      // Mask both the chord title AND bottom note names before answering so the answer isn't leaked!
+      const masked = {
+        ...q.visual.voicing,
+        symbol: this.state.answered ? q.correctAnswer : '???',
+        stringNotes: this.state.answered
+          ? q.visual.voicing.stringNotes
+          : q.visual.voicing.stringNotes.map((sn) => ({ ...sn, note: sn.muted ? 'X' : '•' })),
+      };
       visMount.innerHTML = `<div class="svg-center">${renderVerticalChordSVG(masked)}</div>`;
     } else if (q.visual.kind === 'fretboard' || q.visual.kind === 'fretboard_scale') {
       visMount.innerHTML = `<div class="fretboard-scroll" id="quiz-fb-inner"></div>`;
       renderFretboard(visMount.querySelector('#quiz-fb-inner'), {
         id: 'quiz-fb-svg',
-        tuning: Theory.getTuning(),
+        tuning: curTuning,
         startFret: 0,
         endFret: 14,
-        displayMode: q.visual.kind === 'fretboard_scale' ? (this.state.answered ? 'intervals' : 'roots') : 'notes',
+        // Use 'notes' (NOT 'roots') before answering so all non-root scale tones render as blue '•' dots!
+        displayMode: q.visual.kind === 'fretboard_scale' ? (this.state.answered ? 'intervals' : 'notes') : 'notes',
         positions: q.visual.kind === 'fretboard_scale'
           ? q.visual.positions.map((p) => ({
               ...p,
@@ -324,6 +398,7 @@ export const ModTrainer = {
   bindEvents(container, app, q) {
     container.querySelectorAll('[data-qtype]').forEach((btn) => {
       btn.addEventListener('click', () => {
+        AudioEngine.stopSequence();
         this.state.quizType = btn.dataset.qtype;
         this.state.question = this.generateQuestion();
         this.state.answered = null;
@@ -353,6 +428,7 @@ export const ModTrainer = {
     });
 
     container.querySelector('#quiz-next')?.addEventListener('click', () => {
+      AudioEngine.stopSequence();
       this.state.question = this.generateQuestion();
       this.state.answered = null;
       this.render(container, app);
@@ -373,6 +449,7 @@ export const ModTrainer = {
       this.state.correct = 0;
       this.state.wrong = 0;
       this.state.streak = 0;
+      this.state.bestStreak = 0;
       this.state.startedAt = Date.now();
       this.state.elapsedSec = 0;
       app.toast('Sessão salva no histórico!');
@@ -380,9 +457,11 @@ export const ModTrainer = {
     });
 
     container.querySelector('#quiz-reset-session')?.addEventListener('click', () => {
+      AudioEngine.stopSequence();
       this.state.correct = 0;
       this.state.wrong = 0;
       this.state.streak = 0;
+      this.state.bestStreak = 0;
       this.state.startedAt = Date.now();
       this.state.elapsedSec = 0;
       this.state.question = this.generateQuestion();

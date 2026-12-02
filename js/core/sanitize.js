@@ -65,7 +65,10 @@ const FOCUSABLE_SELECTOR = [
  */
 export function attachModalAccessibility(overlayEl, { onClose = null, initialFocusSelector = null } = {}) {
   if (!overlayEl) return () => {};
-  const previouslyFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  const previouslyFocused =
+    typeof HTMLElement !== 'undefined' && document.activeElement instanceof HTMLElement
+      ? document.activeElement
+      : null;
 
   const getFocusables = () =>
     Array.from(overlayEl.querySelectorAll(FOCUSABLE_SELECTOR)).filter(

@@ -13,6 +13,7 @@ import { AudioEngine } from '../audio/audioEngine.js';
 import { renderFretboard } from '../ui/fretboard.js';
 import { renderVerticalChordSVG } from '../ui/chordDiagram.js';
 import { icon } from '../ui/icons.js';
+import { DialogModal } from '../ui/dialogModal.js';
 
 const QUIZ_MODE_LABELS = {
   note: 'Notas',
@@ -469,7 +470,15 @@ export const ModTrainer = {
       this.render(container, app);
     });
 
-    container.querySelector('#quiz-clear-hist')?.addEventListener('click', () => {
+    container.querySelector('#quiz-clear-hist')?.addEventListener('click', async () => {
+      const ok = await DialogModal.confirm({
+        title: 'Limpar histórico do Quiz?',
+        message: 'Todas as estatísticas e sessões salvas no Treinador serão apagadas permanentemente.',
+        confirmLabel: 'Limpar Histórico',
+        cancelLabel: 'Cancelar',
+        danger: true,
+      });
+      if (!ok) return;
       Storage.clearQuizStats();
       app.toast('Histórico limpo.');
       this.render(container, app);

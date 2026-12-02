@@ -18,6 +18,7 @@ import { RhythmEngine } from '../audio/rhythmEngine.js';
 import { renderVerticalChordSVG } from '../ui/chordDiagram.js';
 import { ExportTools } from '../ui/exportTools.js';
 import { icon } from '../ui/icons.js';
+import { DialogModal } from '../ui/dialogModal.js';
 import { renderPlaybackControlsHTML, bindPlaybackControls, highlightStrumStep } from '../ui/playbackBar.js';
 import {
   renderChordCadenceEditorHTML,
@@ -78,6 +79,7 @@ export const ModComposer = {
     itemClipboard: null, // { mode: 'copy'|'cut', item, customSteps, label }
     tabRangeClipboard: null, // { mode: 'copy'|'cut', cols: [...] }
     dragSource: null, // { sIdx, cIdx }
+    hasUnsavedChanges: false,
   },
 
   ensureLoaded() {
@@ -98,7 +100,91 @@ export const ModComposer = {
   },
 
   save() {
-    Storage.saveSongs(this.state.songs);
+    return Storage.saveSongs(this.state.songs);
+  },
+
+  formatSavedTime(ts) {
+    const n = Number(ts);
+    if (!Number.isFinite(n) || n <= 0) return '';
+    try {
+      const d = new Date(n);
+      const hh = String(d.getHours()).padStart(2, '0');
+      const mm = String(d.getMinutes()).padStart(2, '0');
+      return `${hh}:${mm}`;
+    } catch {
+      return '';
+    }
+  },
+
+  markUnsaved(container) {
+    this.state.hasUnsavedChanges = true;
+    const btn = container?.querySelector('#comp-save-song');
+    if (btn) {
+      btn.classList.remove('btn-secondary');
+      btn.classList.add('btn-gold-active');
+      btn.innerHTML = `${icon('save', 14)}<span>Salvar Música *</span>`;
+    }
+    const badge = container?.querySelector('#comp-save-status');
+    if (badge) {
+      badge.className = 'badge badge-gold';
+      badge.textContent = 'Alterações pendentes';
+    }
+  },
+
+  async saveActiveSong(container, app, song) {
+    if (!song) return false;
+    // Capture any live unblurred form inputs
+    const titleInp = container?.querySelector('#comp-song-title');
+    if (titleInp) {
+      song.title = titleInp.value.trim() || 'Nova Música';
+    }
+    const keySel = container?.querySelector('#comp-song-key');
+    if (keySel) {
+      song.keyPc = safePc(keySel.value, song.keyPc);
+    }
+    container?.querySelectorAll('.sec-notes-input').forEach((inp) => {
+      const sIdx = Number(inp.dataset.sidx);
+      if (song.sections[sIdx]) song.sections[sIdx].notes = inp.value;
+    });
+    container?.querySelectorAll('.sec-repeat-input').forEach((inp) => {
+      const sIdx = Number(inp.dataset.sidx);
+      if (song.sections[sIdx]) {
+        song.sections[sIdx].repeats = Math.max(1, Math.min(16, Math.round(Number(inp.value) || 1)));
+      }
+    });
+
+    // Commit momentary BPM and per-chord custom cadence steps into the song model
+    song.bpm = this.getEffectiveBpm(song);
+    this.state.momentaryBpm = null;
+
+    song.sections.forEach((sec) => {
+      (sec.chords || []).forEach((ch, cIdx) => {
+        if (!ch || ch.kind === 'tab') return;
+        const mSteps = this.state.momentaryChordSteps[`${sec.id}:${cIdx}`];
+        if (Array.isArray(mSteps) && mSteps.length >= 2) {
+          ch.customSteps = mSteps.slice();
+          ch.beats = Math.max(1, mSteps.length / 2);
+          delete this.state.momentaryChordSteps[`${sec.id}:${cIdx}`];
+        }
+      });
+    });
+
+    song.updatedAt = Date.now();
+    const ok = this.save();
+    if (!ok) {
+      await DialogModal.alert({
+        title: 'Não foi possível salvar a música',
+        message: 'O armazenamento local do navegador está cheio ou indisponível no momento. Exporte a música em PDF para manter uma cópia segura.',
+        confirmLabel: 'Entendi',
+        tone: 'danger',
+      });
+      return false;
+    }
+
+    this.state.hasUnsavedChanges = false;
+    app.toast(`Música "${song.title}" salva com sucesso!`);
+    if (container) this.render(container, app);
+    return true;
   },
 
   getNextTabNumber(song) {
@@ -190,7 +276,15 @@ export const ModComposer = {
   },
 
   getStepsForComposerChord(secId, cIdx) {
-    return this.state.momentaryChordSteps[`${secId}:${cIdx}`] || getPresetSteps(this.getEffectiveCadenceId());
+    const mom = this.state.momentaryChordSteps[`${secId}:${cIdx}`];
+    if (Array.isArray(mom) && mom.length >= 2) return mom;
+    const song = this.getActiveSong();
+    const sec = song?.sections?.find((s) => s.id === secId);
+    const ch = sec?.chords?.[cIdx];
+    if (ch && ch.kind !== 'tab' && Array.isArray(ch.customSteps) && ch.customSteps.length >= 2) {
+      return ch.customSteps;
+    }
+    return getPresetSteps(this.getEffectiveCadenceId());
   },
 
   /**
@@ -624,8 +718,12 @@ export const ModComposer = {
 
     const effBpm = this.getEffectiveBpm(song);
     const effCadence = this.getEffectiveCadenceId();
-    const hasCustomCadences = Object.keys(this.state.momentaryChordSteps).length > 0;
+    const hasPersistedCadences = song.sections.some((sec) =>
+      (sec.chords || []).some((c) => c && c.kind !== 'tab' && Array.isArray(c.customSteps) && c.customSteps.length >= 2)
+    );
+    const hasCustomCadences = Object.keys(this.state.momentaryChordSteps).length > 0 || hasPersistedCadences;
     const clip = this.state.itemClipboard;
+    const savedTime = this.formatSavedTime(song.updatedAt);
 
     container.innerHTML = `
       <div class="module-header">
@@ -635,8 +733,9 @@ export const ModComposer = {
         </div>
         <div class="action-bar stable-actions">
           <button type="button" id="comp-play-song" class="btn btn-primary btn-play-toggle">${icon(this.state.isPlaying ? 'stop' : 'play', 14)}<span>${this.state.isPlaying ? 'Parar' : 'Tocar Música'}</span></button>
+          <button type="button" id="comp-save-song" class="btn ${this.state.hasUnsavedChanges ? 'btn-gold-active' : 'btn-secondary'} btn-sm" title="Salvar alterações, BPM e batidas customizadas desta música">${icon('save', 14)}<span>${this.state.hasUnsavedChanges ? 'Salvar Música *' : 'Salvar Música'}</span></button>
           <button type="button" id="comp-stage-btn" class="btn btn-ghost btn-sm">${icon('maximize', 14)} Modo Palco</button>
-          <button type="button" id="comp-new-song" class="btn btn-secondary btn-sm">${icon('plus', 14)} Nova Música</button>
+          <button type="button" id="comp-new-song" class="btn btn-ghost btn-sm">${icon('plus', 14)} Nova Música</button>
           <button type="button" id="comp-export-pdf" class="btn btn-ghost btn-sm">${icon('fileText', 14)} PDF</button>
         </div>
       </div>
@@ -659,6 +758,11 @@ export const ModComposer = {
             <select id="comp-song-key" class="select-control select-sm">
               ${Theory.getAllRoots().map((r) => `<option value="${r.pc}" ${r.pc === song.keyPc ? 'selected' : ''}>${r.label}</option>`).join('')}
             </select>
+          </div>
+          <div class="inline-control" style="align-self:flex-end;">
+            <span id="comp-save-status" class="badge ${this.state.hasUnsavedChanges ? 'badge-gold' : 'badge-success'}">
+              ${this.state.hasUnsavedChanges ? 'Alterações pendentes' : (savedTime ? `Salvo às ${savedTime}` : 'Salvo')}
+            </span>
           </div>
           <div class="inline-control" style="align-self:flex-end;">
             <button type="button" id="comp-del-song" class="btn btn-ghost btn-sm text-red">${icon('trash', 14)} Excluir</button>
@@ -773,7 +877,10 @@ export const ModComposer = {
                   const name = Theory.getChordDisplayName(ch.rootPc, ch.type);
                   const { voicing, pool, safeIdx } = this.getChordShape(ch, tuning);
                   const steps = this.getStepsForComposerChord(sec.id, cIdx);
-                  const hasCustomBeat = Boolean(this.state.momentaryChordSteps[`${sec.id}:${cIdx}`]);
+                  const hasCustomBeat = Boolean(
+                    this.state.momentaryChordSteps[`${sec.id}:${cIdx}`]
+                    || (Array.isArray(ch.customSteps) && ch.customSteps.length >= 2)
+                  );
                   const isEditingCard = isEditingThisSec && this.state.editingKey.cIdx === cIdx;
                   const beatLabel = Number.isInteger(steps.length / 2) ? `${steps.length / 2}t` : `${(steps.length / 2).toFixed(1)}t`;
 
@@ -1006,6 +1113,7 @@ export const ModComposer = {
       onBpmChange: (bpm) => {
         this.state.momentaryBpm = bpm;
         syncAllBpmInputs(bpm);
+        this.markUnsaved(container);
       },
       onCadenceChange: (cadId) => {
         this.state.momentaryCadenceId = cadId;
@@ -1020,7 +1128,12 @@ export const ModComposer = {
       this.state.editingKey = null;
       this.state.editingTabKey = null;
       this.state.activeChordKey = null;
+      this.state.hasUnsavedChanges = false;
     };
+
+    container.querySelector('#comp-save-song')?.addEventListener('click', () => {
+      this.saveActiveSong(container, app, song);
+    });
 
     container.querySelector('#comp-song-select')?.addEventListener('change', (e) => {
       this.stopPlayback(container);
@@ -1029,21 +1142,47 @@ export const ModComposer = {
       this.render(container, app);
     });
 
+    container.querySelector('#comp-song-title')?.addEventListener('input', () => {
+      this.markUnsaved(container);
+    });
+
     container.querySelector('#comp-song-title')?.addEventListener('change', (e) => {
       song.title = e.target.value.trim() || 'Nova Música';
+      song.updatedAt = Date.now();
+      this.state.hasUnsavedChanges = false;
       this.save();
       this.render(container, app);
     });
 
     container.querySelector('#comp-song-key')?.addEventListener('change', (e) => {
       song.keyPc = Number(e.target.value);
+      song.updatedAt = Date.now();
+      this.state.hasUnsavedChanges = false;
       this.save();
       this.render(container, app);
     });
 
-    container.querySelector('#comp-reset-cad')?.addEventListener('click', () => {
+    container.querySelector('#comp-reset-cad')?.addEventListener('click', async () => {
+      const ok = await DialogModal.confirm({
+        title: 'Resetar batidas customizadas?',
+        message: 'Todas as batidas personalizadas desta música voltarão para a levada padrão.',
+        confirmLabel: 'Resetar Batidas',
+        cancelLabel: 'Cancelar',
+        tone: 'warning',
+      });
+      if (!ok) return;
       this.state.momentaryChordSteps = {};
-      app.toast('Batidas momentâneas restauradas.');
+      song.sections.forEach((sec) => {
+        (sec.chords || []).forEach((ch) => {
+          if (ch && ch.kind !== 'tab' && ch.customSteps) {
+            delete ch.customSteps;
+            ch.beats = 4;
+          }
+        });
+      });
+      song.updatedAt = Date.now();
+      this.save();
+      app.toast('Batidas customizadas restauradas.');
       this.render(container, app);
     });
 
@@ -1058,8 +1197,15 @@ export const ModComposer = {
       this.render(container, app);
     });
 
-    container.querySelector('#comp-del-song')?.addEventListener('click', () => {
-      if (!window.confirm(`Excluir a música "${song.title}"? Esta ação não pode ser desfeita.`)) return;
+    container.querySelector('#comp-del-song')?.addEventListener('click', async () => {
+      const ok = await DialogModal.confirm({
+        title: 'Excluir música?',
+        message: `Tem certeza que deseja excluir "${song.title}"? Esta ação não pode ser desfeita.`,
+        confirmLabel: 'Excluir Música',
+        cancelLabel: 'Cancelar',
+        danger: true,
+      });
+      if (!ok) return;
       this.stopPlayback(container);
       resetSongTempState();
       this.state.songs = this.state.songs.filter((s) => s.id !== song.id);
@@ -1122,16 +1268,24 @@ export const ModComposer = {
       btn.addEventListener('click', () => app.navigate('scales', { rootPc: Number(btn.dataset.r), scaleId: btn.dataset.sc }));
     });
     container.querySelectorAll('.sec-del').forEach((btn) => {
-      btn.addEventListener('click', () => {
+      btn.addEventListener('click', async () => {
         const sIdx = Number(btn.dataset.sidx);
         const sec = song.sections[sIdx];
         if (!sec) return;
-        if (!window.confirm(`Remover a sessão "${sec.type}" (${sec.chords.length} itens)?`)) return;
+        const ok = await DialogModal.confirm({
+          title: `Remover sessão "${sec.type}"?`,
+          message: `Esta sessão contém ${sec.chords.length} ${sec.chords.length === 1 ? 'item' : 'itens'}. Deseja removê-la da música?`,
+          confirmLabel: 'Remover Sessão',
+          cancelLabel: 'Cancelar',
+          danger: true,
+        });
+        if (!ok) return;
         if (this.state.isPlaying) this.stopPlayback(container);
         this.clearSectionMomentarySteps(sec.id);
         if (this.state.editingKey?.secId === sec.id) this.state.editingKey = null;
         if (this.state.editingTabKey?.secId === sec.id) this.state.editingTabKey = null;
         song.sections.splice(sIdx, 1);
+        song.updatedAt = Date.now();
         this.save();
         this.render(container, app);
       });
@@ -1444,6 +1598,7 @@ export const ModComposer = {
             const cur = this.getStepsForComposerChord(secId, cIdx).slice();
             cur[stepIdx] = cycleStroke(cur[stepIdx]);
             this.state.momentaryChordSteps[`${secId}:${cIdx}`] = cur;
+            this.state.hasUnsavedChanges = true;
             this.render(container, app);
           });
         });
@@ -1453,6 +1608,7 @@ export const ModComposer = {
             const delta = Number(btn.dataset.delta);
             const cur = this.getStepsForComposerChord(secId, cIdx);
             this.state.momentaryChordSteps[`${secId}:${cIdx}`] = resizeCadenceSteps(cur, cur.length + delta);
+            this.state.hasUnsavedChanges = true;
             this.render(container, app);
           });
         });
@@ -1462,6 +1618,7 @@ export const ModComposer = {
           const curLen = this.getStepsForComposerChord(secId, cIdx).length;
           const preset = getPresetSteps(e.target.value);
           this.state.momentaryChordSteps[`${secId}:${cIdx}`] = curLen !== 8 ? resizeCadenceSteps(preset, curLen) : preset;
+          this.state.hasUnsavedChanges = true;
           this.render(container, app);
         });
 
@@ -1470,6 +1627,7 @@ export const ModComposer = {
           const clean = Number.isFinite(num) ? Math.max(40, Math.min(220, Math.round(num))) : 100;
           this.state.momentaryBpm = clean;
           syncAllBpmInputs(clean);
+          this.markUnsaved(container);
         };
         editor.querySelector('.ce-bpm-range')?.addEventListener('input', (e) => syncBpm(e.target.value));
         editor.querySelector('.ce-bpm-num')?.addEventListener('change', (e) => syncBpm(e.target.value));
@@ -1504,6 +1662,7 @@ export const ModComposer = {
             });
             app.toast(`Cadência replicada para todos os acordes de ${currentSec.type}!`);
           }
+          this.state.hasUnsavedChanges = true;
           this.render(container, app);
         });
 
@@ -1648,12 +1807,20 @@ export const ModComposer = {
           this.render(container, app);
         });
 
-        editor.querySelector('.te-clear-all')?.addEventListener('click', () => {
-          if (!window.confirm(`Limpar todos os passos da tablatura "${tab.title || 'Tab'}"?`)) return;
+        editor.querySelector('.te-clear-all')?.addEventListener('click', async () => {
+          const ok = await DialogModal.confirm({
+            title: `Limpar tablatura "${tab.title || 'Tab'}"?`,
+            message: 'Todos os passos e notas desta tablatura serão substituídos por 8 passos vazios.',
+            confirmLabel: 'Limpar Tudo',
+            cancelLabel: 'Cancelar',
+            danger: true,
+          });
+          if (!ok) return;
           tab.cols = Array.from({ length: 8 }, () => ({ dur: 0.5, notes: {} }));
           this.state.tabSelectedCell = { sIdx: 0, colIdx: 0 };
           this.state.tabRangeStart = 1;
           this.state.tabRangeEnd = 1;
+          song.updatedAt = Date.now();
           this.save();
           this.render(container, app);
         });
@@ -2427,7 +2594,13 @@ export const ModComposer = {
     });
 
     container.querySelectorAll('.sec-notes-input').forEach((inp) => {
-      inp.addEventListener('change', (e) => { song.sections[Number(inp.dataset.sidx)].notes = e.target.value; this.save(); });
+      inp.addEventListener('input', () => this.markUnsaved(container));
+      inp.addEventListener('change', (e) => {
+        song.sections[Number(inp.dataset.sidx)].notes = e.target.value;
+        song.updatedAt = Date.now();
+        this.state.hasUnsavedChanges = false;
+        this.save();
+      });
     });
 
     container.querySelectorAll('.sec-play').forEach((btn) => {

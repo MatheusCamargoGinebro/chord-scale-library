@@ -14,6 +14,7 @@ import { ExportTools } from './ui/exportTools.js';
 import { icon } from './ui/icons.js';
 import { GlobalSearch } from './ui/globalSearch.js';
 import { TunerModal } from './ui/tunerModal.js';
+import { DialogModal } from './ui/dialogModal.js';
 import { syncAllHumanizeButtons } from './ui/playbackBar.js';
 
 import { ModChords } from './modules/modChords.js';
@@ -524,6 +525,7 @@ const App = {
   navigate(moduleId, externalOpts = null) {
     const nextMod = this.getModule(moduleId);
     if (!nextMod) return;
+    DialogModal.close();
     this.cleanupCurrentModule();
     this.currentModuleId = moduleId;
     if (externalOpts && typeof nextMod.applyExternal === 'function') {
@@ -573,6 +575,18 @@ const App = {
       el.classList.add('leaving');
       setTimeout(() => el.remove(), 260);
     }, 2800);
+  },
+
+  alert(optionsOrMessage, title = 'Aviso') {
+    return DialogModal.alert(optionsOrMessage, title);
+  },
+
+  confirm(optionsOrMessage, title = 'Confirmar ação') {
+    return DialogModal.confirm(optionsOrMessage, title);
+  },
+
+  prompt(optionsOrMessage, defaultValue = '') {
+    return DialogModal.prompt(optionsOrMessage, defaultValue);
   },
 };
 

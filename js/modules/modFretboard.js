@@ -14,6 +14,7 @@ import { RhythmEngine } from '../audio/rhythmEngine.js';
 import { renderFretboard } from '../ui/fretboard.js';
 import { ExportTools } from '../ui/exportTools.js';
 import { icon } from '../ui/icons.js';
+import { DialogModal } from '../ui/dialogModal.js';
 import { renderPlaybackControlsHTML, bindPlaybackControls, highlightStrumStep } from '../ui/playbackBar.js';
 
 const VALID_MODES = new Set(['scales', 'chords', 'arpeggios', 'notes', 'intervals', 'reverse']);
@@ -484,7 +485,15 @@ export const ModFretboard = {
       this.state.showHeatmap = !this.state.showHeatmap;
       this.render(container, app);
     });
-    container.querySelector('#fb-reset-heat')?.addEventListener('click', () => {
+    container.querySelector('#fb-reset-heat')?.addEventListener('click', async () => {
+      const ok = await DialogModal.confirm({
+        title: 'Resetar Heatmap do braço?',
+        message: 'O mapa de calor voltará ao padrão inicial e o histórico de casas clicadas será zerado.',
+        confirmLabel: 'Resetar Heatmap',
+        cancelLabel: 'Cancelar',
+        danger: true,
+      });
+      if (!ok) return;
       Storage.resetHeatmap();
       app.toast('Heatmap resetado.');
       this.render(container, app);

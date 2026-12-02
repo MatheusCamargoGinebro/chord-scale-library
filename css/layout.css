@@ -1,24 +1,24 @@
-/* App Shell, Sidebar, Sticky Topbar, Main Stage & Studio Dock */
-/* Unified z-index hierarchy:
+/* ==========================================================================
+   Tactile Studio — App Shell, Sidebar, Topbar, Main Stage & Studio Dock
+   Unified z-index hierarchy:
    topbar: 30 | mobile-bottom-nav: 40 | studio-dock: 45 |
    sidebar-backdrop: 55 | sidebar: 60 | stage-overlay: 75 |
-   modal-overlay: 85 | toast-host: 95
-*/
+   modal-overlay: 85 | dialog-overlay: 90 | toast-host: 95
+   ========================================================================== */
 
 .skip-link {
   position: fixed;
   top: -100px;
   left: 16px;
   z-index: 100;
-  background: var(--accent-gold);
-  color: var(--text-on-accent);
+  background: var(--accent-primary);
+  color: var(--text-on-primary);
   padding: 8px 14px;
   border-radius: var(--radius-sm);
   font-size: 13px;
   font-weight: 700;
   text-decoration: none;
-  box-shadow: var(--shadow-card);
-  transition: top 0.15s ease;
+  transition: top var(--transition-fast);
 }
 
 .skip-link:focus {
@@ -28,11 +28,13 @@
 .app-shell {
   display: flex;
   min-height: 100vh;
+  background: var(--bg-canvas);
 }
 
+/* Sidebar */
 .sidebar {
   width: var(--sidebar-w);
-  background: var(--bg-sidebar);
+  background: var(--bg-surface);
   border-right: 1px solid var(--border-subtle);
   display: flex;
   flex-direction: column;
@@ -41,7 +43,7 @@
   bottom: 0;
   left: 0;
   z-index: 60;
-  transition: transform var(--transition), visibility var(--transition);
+  transition: transform var(--transition-fast), visibility var(--transition-fast);
 }
 
 .brand-header {
@@ -53,8 +55,8 @@
 }
 
 .brand-logo {
-  border-radius: 9px;
-  box-shadow: 0 4px 12px rgba(245, 158, 11, 0.25);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
 }
 
 .brand-name {
@@ -63,13 +65,15 @@
   font-weight: 800;
   letter-spacing: -0.02em;
   line-height: 1.15;
+  color: var(--text-primary);
 }
 
 .brand-sub {
+  font-family: var(--font-mono);
   font-size: 10px;
-  font-weight: 800;
+  font-weight: 700;
   letter-spacing: 0.14em;
-  color: var(--accent-gold);
+  color: var(--accent-primary);
 }
 
 .sidebar-nav {
@@ -78,7 +82,7 @@
   padding: 12px 10px;
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 2px;
 }
 
 .nav-group-label {
@@ -87,10 +91,11 @@
   text-transform: uppercase;
   letter-spacing: 0.08em;
   color: var(--text-muted);
-  padding: 12px 10px 4px;
+  padding: 12px 12px 4px;
 }
 
 .nav-item {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -104,18 +109,29 @@
   font-size: 13.5px;
   font-weight: 600;
   cursor: pointer;
-  transition: all var(--transition);
+  transition: background var(--transition-fast), color var(--transition-fast), border-color var(--transition-fast);
 }
 
 .nav-item:hover {
-  background: var(--bg-elevated);
+  background: var(--bg-surface-hover);
   color: var(--text-primary);
 }
 
 .nav-item.active {
-  background: var(--accent-gold-soft);
-  border-color: rgba(245, 158, 11, 0.35);
-  color: var(--accent-gold);
+  background: var(--accent-primary-soft);
+  color: var(--accent-primary);
+  font-weight: 700;
+}
+
+.nav-item.active::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 5px;
+  bottom: 5px;
+  width: 3px;
+  background: var(--accent-primary);
+  border-radius: 0 3px 3px 0;
 }
 
 .nav-ico {
@@ -131,8 +147,9 @@
   display: none;
   position: fixed;
   inset: 0;
-  background: rgba(2, 6, 23, 0.65);
-  backdrop-filter: blur(2px);
+  background: var(--backdrop-overlay);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
   z-index: 55;
 }
 
@@ -160,8 +177,10 @@
   padding: 10px;
   font-size: 11.5px;
   color: var(--text-secondary);
+  line-height: 1.45;
 }
 
+/* Main Content Area & Sticky Topbar */
 .main-area {
   flex: 1;
   margin-left: var(--sidebar-w);
@@ -176,7 +195,8 @@
   z-index: 30;
   min-height: var(--topbar-h);
   background: var(--bg-topbar);
-  backdrop-filter: blur(14px);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
   border-bottom: 1px solid var(--border-subtle);
   padding: 10px 22px;
   display: flex;
@@ -190,7 +210,7 @@
 .topbar-right {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   flex-wrap: wrap;
 }
 
@@ -201,11 +221,11 @@
 }
 
 .topbar-label {
-  font-size: 11.5px;
+  font-size: 11px;
   font-weight: 700;
   color: var(--text-muted);
   text-transform: uppercase;
-  letter-spacing: 0.05em;
+  letter-spacing: 0.06em;
 }
 
 .module-stage {
@@ -220,12 +240,18 @@
 }
 
 .fade-in {
-  animation: fadeSlide 0.24s ease-out;
+  animation: fadeSlide var(--transition-fast);
 }
 
 @keyframes fadeSlide {
-  from { opacity: 0; transform: translateY(6px); }
-  to { opacity: 1; transform: translateY(0); }
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
 }
 
 .module-header {
@@ -240,7 +266,8 @@
   margin: 0;
   font-size: 24px;
   font-weight: 800;
-  letter-spacing: -0.025em;
+  letter-spacing: -0.02em;
+  color: var(--text-primary);
 }
 
 .module-subtitle {
@@ -253,7 +280,7 @@
   display: none;
 }
 
-/* Studio Rhythm Dock */
+/* Studio Rhythm Dock (Elevated Frosted Bottom Bar) */
 .studio-dock {
   position: fixed;
   left: var(--sidebar-w);
@@ -262,13 +289,15 @@
   z-index: 45;
   max-height: 55vh;
   overflow-y: auto;
-  background: var(--bg-sidebar);
-  border-top: 2px solid var(--accent-gold);
-  box-shadow: 0 -14px 40px rgba(0, 0, 0, 0.5);
+  background: var(--bg-elevated);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border-top: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-dock);
   transform: translateY(calc(100% + 140px));
   visibility: hidden;
   pointer-events: none;
-  transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1), visibility 0.28s ease;
+  transition: transform 220ms cubic-bezier(0.16, 1, 0.3, 1), visibility 220ms ease;
 }
 
 .studio-dock.open {
@@ -304,35 +333,40 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  background: var(--bg-subcard);
+  background: var(--bg-surface);
   padding: 4px 10px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border-subtle);
   font-size: 12.5px;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
 }
 
+/* Tactile Metronome LEDs */
 .beat-leds {
   display: flex;
   gap: 6px;
 }
 
 .beat-led {
-  width: 10px;
-  height: 10px;
-  border-radius: 50%;
-  background: var(--bg-elevated);
-  border: 1px solid var(--border-strong);
-  transition: all 0.08s ease;
+  width: 12px;
+  height: 12px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  transition: background var(--transition-fast), border-color var(--transition-fast), box-shadow var(--transition-fast);
 }
 
 .beat-led.lit {
-  background: var(--accent-blue);
-  box-shadow: 0 0 10px var(--accent-blue);
+  background: var(--accent-primary);
+  border-color: var(--accent-primary);
+  box-shadow: var(--shadow-pad-active);
 }
 
 .beat-led.accent.lit {
-  background: var(--accent-gold);
-  box-shadow: 0 0 12px var(--accent-gold);
+  background: var(--accent-primary);
+  border-color: var(--accent-primary);
+  box-shadow: var(--shadow-pad-active);
 }
 
 /* Toast Notifications */
@@ -350,20 +384,23 @@
 
 .toast-item {
   background: var(--bg-elevated);
-  border: 1px solid var(--accent-gold);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border: 1px solid var(--border-strong);
+  border-left: 3px solid var(--accent-primary);
   color: var(--text-primary);
   padding: 10px 16px;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-md);
   font-size: 13px;
   font-weight: 600;
-  box-shadow: var(--shadow-card);
-  animation: fadeSlide 0.2s ease-out;
+  box-shadow: var(--shadow-modal);
+  animation: fadeSlide var(--transition-fast);
 }
 
 .toast-item.leaving {
   opacity: 0;
   transform: translateY(-6px);
-  transition: all 0.25s ease;
+  transition: opacity var(--transition-fast), transform var(--transition-fast);
 }
 
 /* Mobile Fixed Bottom Navigation Bar */
@@ -374,12 +411,14 @@
   right: 0;
   bottom: 0;
   z-index: 40;
-  background: var(--bg-sidebar);
+  background: var(--bg-elevated);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
   border-top: 1px solid var(--border-subtle);
   padding: 6px 4px calc(6px + env(safe-area-inset-bottom, 0px));
   grid-template-columns: repeat(6, 1fr);
   gap: 2px;
-  box-shadow: 0 -8px 24px rgba(0, 0, 0, 0.35);
+  box-shadow: var(--shadow-dock);
 }
 
 .mbn-item {
@@ -394,8 +433,9 @@
   font-size: 10.5px;
   font-weight: 700;
   padding: 5px 2px;
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   cursor: pointer;
+  transition: background var(--transition-fast), color var(--transition-fast);
 }
 
 .mbn-ico {
@@ -407,8 +447,8 @@
 }
 
 .mbn-item.active {
-  color: var(--accent-gold);
-  background: var(--accent-gold-soft);
+  color: var(--accent-primary);
+  background: var(--accent-primary-soft);
 }
 
 @media (max-width: 960px) {
@@ -416,7 +456,7 @@
     transform: translateX(-100%);
     visibility: hidden;
     pointer-events: none;
-    box-shadow: 10px 0 30px rgba(0, 0, 0, 0.5);
+    box-shadow: var(--shadow-sidebar);
   }
   .sidebar.open {
     transform: translateX(0);

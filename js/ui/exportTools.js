@@ -25,10 +25,15 @@ export const ExportTools = {
         const w = vb && vb.width ? vb.width : svgEl.getBoundingClientRect().width || 800;
         const h = vb && vb.height ? vb.height : svgEl.getBoundingClientRect().height || 300;
 
+        const rootStyle = getComputedStyle(document.documentElement);
+        const resolveCssVar = (name, fallback = '') => {
+          const val = rootStyle.getPropertyValue(name).trim();
+          return val || fallback;
+        };
         const isLight = document.documentElement.getAttribute('data-theme') === 'light';
-        const bgColor = isLight ? '#ffffff' : '#0f172a';
-        const textColor = isLight ? '#0f172a' : '#f8fafc';
-        const goldColor = isLight ? '#b45309' : '#f59e0b';
+        const bgColor = resolveCssVar('--bg-canvas', isLight ? '#F6F7F9' : '#090B10');
+        const textColor = resolveCssVar('--text-primary', isLight ? '#0F172A' : '#F1F5F9');
+        const goldColor = resolveCssVar('--accent-primary', isLight ? '#D97706' : '#F59E0B');
 
         clone.setAttribute('width', w);
         clone.setAttribute('height', h);
@@ -38,8 +43,9 @@ export const ExportTools = {
         let xml = new XMLSerializer().serializeToString(clone);
         xml = xml
           .replaceAll('currentColor', textColor)
-          .replace(/var\(--accent-gold[^)]*\)/g, goldColor)
-          .replace(/var\(--accent-red[^)]*\)/g, '#ef4444');
+          .replace(/var\(\s*(--[a-zA-Z0-9_-]+)\s*(?:,\s*([^)]+))?\)/g, (_, token, fb) =>
+            resolveCssVar(token, fb ? fb.trim() : textColor)
+          );
 
         const svgBlob = new Blob([xml], { type: 'image/svg+xml;charset=utf-8' });
         url = URL.createObjectURL(svgBlob);
@@ -147,6 +153,17 @@ export const ExportTools = {
     th, td { border: 1px solid #cbd5e1; padding: 6px 10px; text-align: left; }
     th { background: #f1f5f9; }
     pre, .tablature-box { font-family: monospace; background: #f8fafc; padding: 12px; border: 1px solid #e2e8f0; border-radius: 6px; white-space: pre-wrap; }
+    .print-lyrics-sheet { font-family: ui-monospace, "Cascadia Code", Consolas, monospace; font-size: 13px; line-height: 1.48; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; padding: 14px 16px; }
+    .print-cs-section { font-weight: 800; color: #0369a1; margin-top: 12px; white-space: pre; }
+    .print-cs-section:first-child { margin-top: 0; }
+    .print-cs-chords { font-weight: 800; color: #b45309; margin-top: 4px; line-height: 1.3; white-space: pre; }
+    .print-cs-chord { color: #b45309; font-weight: 800; }
+    .print-cs-lyric { color: #0f172a; white-space: pre; }
+    .print-cs-meta { font-family: sans-serif; font-size: 12px; color: #475569; margin-bottom: 2px; }
+    .print-cs-sublabel { font-family: sans-serif; font-size: 11px; font-weight: 700; text-transform: uppercase; color: #64748b; margin-top: 8px; }
+    .print-cs-tab { margin: 6px 0 10px; }
+    .print-cs-tab-pre { margin: 2px 0 0; padding: 8px 10px; font-size: 11.5px; background: #ffffff; border: 1px solid #cbd5e1; border-radius: 4px; overflow-x: auto; white-space: pre; }
+    .print-cs-blank { height: 0.8em; }
     .no-print { margin-bottom: 16px; }
     .btn-print { background: #f59e0b; color: #090d16; border: none; padding: 9px 18px; border-radius: 6px; font-weight: 700; cursor: pointer; }
     @media print { .no-print { display: none; } body { margin: 10mm; } }

@@ -13,7 +13,7 @@ import { Theory } from '../core/theory.js';
 import { ChordEngine } from '../core/chordEngine.js';
 import { Storage } from '../core/storage.js';
 import { escapeHtml, safePc, attachModalAccessibility } from '../core/sanitize.js';
-import { AudioEngine, getPresetSteps } from '../audio/audioEngine.js';
+import { AudioEngine, CHORD_CADENCES, STEP_STROKES, getPresetSteps } from '../audio/audioEngine.js';
 import { RhythmEngine } from '../audio/rhythmEngine.js';
 import { renderVerticalChordSVG } from '../ui/chordDiagram.js';
 import { ExportTools } from '../ui/exportTools.js';
@@ -27,6 +27,10 @@ import {
   renderStageCadenceBoxHTML,
   cycleStroke,
   resizeCadenceSteps,
+  getBeatLabel,
+  formatStepsSummary,
+  strokeDisplayHTML,
+  getCadenceLabel,
 } from '../ui/strummingEditor.js';
 import {
   createNewTabItem,
@@ -48,8 +52,18 @@ import {
   TAB_TEMPLATES,
   TAB_MUTE_MODES,
 } from '../ui/tabEditor.js';
-
-const SECTION_TYPES = ['Verso', 'Pré-Refrão', 'Refrão', 'Solo', 'Ponte', 'Intro', 'Outro'];
+import {
+  parseChordSymbol,
+  normalizePastedChordSheet,
+  extractSheetMetadata,
+  extractUniqueChords,
+  extractSectionsFromSheet,
+  buildChordSheetTimeline,
+  transposeChordSheet,
+  generateSheetTemplateFromSong,
+  renderChordSheetHTML,
+  renderChordSheetPrintHTML,
+} from '../ui/chordSheet.js';
 
 export const ModComposer = {
   id: 'composer',
@@ -72,6 +86,8 @@ export const ModComposer = {
     momentaryChordSteps: {}, // { "secId:cIdx": string[2..16] }
     editingKey: null, // { sIdx, cIdx, secId } for Chord Cadence Editor
     editingTabKey: null, // { sIdx, cIdx, secId } for Interactive TAB Editor
+    editingGlobalCadence: false,
+    editingSectionCadenceId: null,
     tabSelectedCell: { sIdx: 0, colIdx: 0 },
     tabRangeStart: 1,
     tabRangeEnd: 1,
@@ -80,6 +96,18 @@ export const ModComposer = {
     tabRangeClipboard: null, // { mode: 'copy'|'cut', cols: [...] }
     dragSource: null, // { sIdx, cIdx }
     hasUnsavedChanges: false,
+    collapsedSectionIds: {}, // { [secId]: true }
+    // Cifra Club-style Lyrics & Chords state
+    lyricsExpanded: true,
+    lyricsViewMode: 'split', // 'split' | 'edit' | 'view'
+    lyricsFontSize: 15,
+    lyricsShowDiagrams: true,
+    activeLyricsChord: null,
+    stageViewTab: 'all', // 'all' | 'chords' | 'lyrics'
+    stageShowHud: true,
+    playingLyrics: false,
+    activeLyricsEventIdx: -1,
+    activeLyricsTabCol: -1,
   },
 
   ensureLoaded() {
@@ -141,6 +169,10 @@ export const ModComposer = {
     const keySel = container?.querySelector('#comp-song-key');
     if (keySel) {
       song.keyPc = safePc(keySel.value, song.keyPc);
+    }
+    const lyricsArea = container?.querySelector('#comp-lyrics-textarea');
+    if (lyricsArea) {
+      song.lyrics = lyricsArea.value;
     }
     container?.querySelectorAll('.sec-notes-input').forEach((inp) => {
       const sIdx = Number(inp.dataset.sidx);
@@ -225,16 +257,18 @@ export const ModComposer = {
         this.state.activeSongId = song.id;
       }
       const secId = `sec_${Date.now()}`;
-      const importedChords = (opts.importProg.chords || []).map((c, idx) => {
-        if (Array.isArray(c.customSteps) && c.customSteps.length) {
-          this.state.momentaryChordSteps[`${secId}:${idx}`] = c.customSteps.slice();
-        }
-        return {
+      const importedChords = (opts.importProg.chords || []).map((c) => {
+        const hasSteps = Array.isArray(c.customSteps) && c.customSteps.length >= 2;
+        const chordObj = {
           rootPc: safePc(c.rootPc, 0),
           type: c.type || 'maj',
-          beats: Number(c.beats) || 4,
+          beats: hasSteps ? Math.max(1, c.customSteps.length / 2) : (Number(c.beats) || 4),
           shapeIdx: Number.isInteger(c.shapeIdx) ? c.shapeIdx : 0,
         };
+        if (hasSteps) {
+          chordObj.customSteps = c.customSteps.slice();
+        }
+        return chordObj;
       });
       song.sections.push({
         id: secId,
@@ -267,24 +301,216 @@ export const ModComposer = {
     return this.state.momentaryBpm ?? song.bpm ?? RhythmEngine.bpm;
   },
 
-  getEffectiveCadenceId() {
-    return this.state.momentaryCadenceId ?? AudioEngine.chordCadence;
+  getEffectiveCadenceId(song = null) {
+    const active = song || this.getActiveSong();
+    return this.state.momentaryCadenceId ?? active?.cadenceId ?? AudioEngine.chordCadence;
   },
 
   getSectionRepeats(sec) {
     return Math.max(1, Math.min(16, Number(sec.repeats) || 1));
   },
 
+  getGlobalCadenceSteps(song = null) {
+    const active = song || this.getActiveSong();
+    const custom = this.resolveCadenceSteps(active?.customCadenceSteps);
+    if (custom) return custom;
+    return getPresetSteps(this.getEffectiveCadenceId(active));
+  },
+
+  getSectionCadenceSteps(song, sec) {
+    if (sec) {
+      const secCustom = this.resolveCadenceSteps(sec.customSteps);
+      if (secCustom) return secCustom;
+      if (sec.cadenceId) return getPresetSteps(sec.cadenceId);
+    }
+    return this.getGlobalCadenceSteps(song);
+  },
+
+  /**
+   * 3-Level Cadence Priority: Levada Global < Levada Sessão < Levada Acorde
+   */
   getStepsForComposerChord(secId, cIdx) {
     const mom = this.state.momentaryChordSteps[`${secId}:${cIdx}`];
     if (Array.isArray(mom) && mom.length >= 2) return mom;
     const song = this.getActiveSong();
     const sec = song?.sections?.find((s) => s.id === secId);
     const ch = sec?.chords?.[cIdx];
+    // Level 3 (Highest): Chord-specific cadence
     if (ch && ch.kind !== 'tab' && Array.isArray(ch.customSteps) && ch.customSteps.length >= 2) {
       return ch.customSteps;
     }
-    return getPresetSteps(this.getEffectiveCadenceId());
+    // Level 2: Section-specific cadence (custom steps or preset)
+    const secCustom = this.resolveCadenceSteps(sec?.customSteps);
+    if (secCustom) return secCustom;
+    if (sec && sec.cadenceId) {
+      return getPresetSteps(sec.cadenceId);
+    }
+    // Level 1: Song global cadence (custom steps or preset)
+    return this.getGlobalCadenceSteps(song);
+  },
+
+  resolveCadenceSteps(entry) {
+    if (!entry) return null;
+    if (typeof entry === 'string') return getPresetSteps(entry);
+    if (Array.isArray(entry) && entry.length >= 2) return entry.slice();
+    if (typeof entry === 'object' && Array.isArray(entry.steps) && entry.steps.length >= 2) {
+      return entry.steps.slice();
+    }
+    return null;
+  },
+
+  getLyricsCadenceSets(song) {
+    const customSectionLabels = new Set();
+    const customChordSyms = new Set();
+    const customOccKeys = new Set();
+    Object.entries(song?.lyricsSectionCadences || {}).forEach(([k, v]) => {
+      if (this.resolveCadenceSteps(v)) customSectionLabels.add(k);
+    });
+    Object.entries(song?.lyricsChordCadences || {}).forEach(([k, v]) => {
+      if (this.resolveCadenceSteps(v)) customChordSyms.add(k);
+    });
+    Object.entries(song?.lyricsEventCadences || {}).forEach(([k, v]) => {
+      if (this.resolveCadenceSteps(v)) customOccKeys.add(k);
+    });
+    return { customSectionLabels, customChordSyms, customOccKeys };
+  },
+
+  /**
+   * 3-Level Cadence Priority for Cifra / Stage Mode playback:
+   * Levada Global < Levada Sessão < Levada Acorde (símbolo ou ocorrência específica)
+   */
+  getCadenceMetaForLyricsEvent(song, ev) {
+    // Level 3b (Highest): Specific chord occurrence inside a section
+    const occSteps = ev?.occKey ? this.resolveCadenceSteps(song?.lyricsEventCadences?.[ev.occKey]) : null;
+    if (occSteps) {
+      return { steps: occSteps, source: 'occurrence', sourceLabel: 'Batida desta nota' };
+    }
+
+    // Level 3a: Chord symbol override across cifra
+    const chordSteps = ev?.symbol ? this.resolveCadenceSteps(song?.lyricsChordCadences?.[ev.symbol]) : null;
+    if (chordSteps) {
+      return { steps: chordSteps, source: 'chord', sourceLabel: `Todos "${ev.symbol}"` };
+    }
+
+    // Level 2: Section-specific cadence (cifra section map or matching Composer section)
+    const secLabel = String(ev?.sectionLabel || '').trim();
+    if (secLabel) {
+      const sheetSecSteps = this.resolveCadenceSteps(song?.lyricsSectionCadences?.[secLabel]);
+      if (sheetSecSteps) {
+        return { steps: sheetSecSteps, source: 'section', sourceLabel: `Sessão [${secLabel}]` };
+      }
+      const norm = secLabel.toLowerCase();
+      const matchedSec = (song?.sections || []).find(
+        (s) => s && (s.cadenceId || Array.isArray(s.customSteps)) && String(s.type || '').trim().toLowerCase() === norm
+      );
+      const matchedSteps = matchedSec ? (this.resolveCadenceSteps(matchedSec.customSteps) || this.resolveCadenceSteps(matchedSec.cadenceId)) : null;
+      if (matchedSteps) {
+        return { steps: matchedSteps, source: 'section', sourceLabel: `Sessão [${secLabel}]` };
+      }
+    }
+
+    // Level 1: Song global cadence (custom steps or preset)
+    return {
+      steps: this.getGlobalCadenceSteps(song),
+      source: 'global',
+      sourceLabel: 'Global da música',
+    };
+  },
+
+  getCadenceStepsForLyricsEvent(song, ev) {
+    return this.getCadenceMetaForLyricsEvent(song, ev).steps;
+  },
+
+  getCadenceMetaForLyricsSection(song, sectionLabel) {
+    const clean = String(sectionLabel || '').trim();
+    const sheetSteps = clean ? this.resolveCadenceSteps(song?.lyricsSectionCadences?.[clean]) : null;
+    if (sheetSteps) {
+      return { steps: sheetSteps, isCustom: true, sourceLabel: `Personalizada [${clean}]` };
+    }
+    if (clean) {
+      const norm = clean.toLowerCase();
+      const matchedSec = (song?.sections || []).find(
+        (s) => s && (s.cadenceId || Array.isArray(s.customSteps)) && String(s.type || '').trim().toLowerCase() === norm
+      );
+      const matchedSteps = matchedSec ? (this.resolveCadenceSteps(matchedSec.customSteps) || this.resolveCadenceSteps(matchedSec.cadenceId)) : null;
+      if (matchedSteps) {
+        return { steps: matchedSteps, isCustom: false, sourceLabel: `Sessão [${clean}]` };
+      }
+    }
+    return {
+      steps: this.getGlobalCadenceSteps(song),
+      isCustom: false,
+      sourceLabel: 'Herdando Global',
+    };
+  },
+
+  /**
+   * Builds Composer sections from extractSectionsFromSheet(), reflecting all
+   * section-level, chord-level, per-occurrence beat customizations and chord shapes
+   * made in the Lyrics & Cifra viewer.
+   */
+  buildImportedSectionsFromSheet(song, extracted, baseTs = Date.now()) {
+    return (extracted || []).map((sec, idx) => {
+      const secType = sec.type || `Sessão ${idx + 1}`;
+      const firstChord = (sec.chords || []).find((c) => c && c.kind !== 'tab');
+      const secObj = {
+        id: `sec_${baseTs}_${idx}`,
+        type: secType,
+        repeats: 1,
+        scaleId: 'major',
+        scaleRootPc: firstChord?.rootPc ?? song?.keyPc ?? 0,
+        chords: (sec.chords || []).map((ch) => {
+          if (!ch || ch.kind === 'tab') return ch;
+          const occSteps = ch.occKey ? this.resolveCadenceSteps(song?.lyricsEventCadences?.[ch.occKey]) : null;
+          const symSteps = !occSteps && ch.symbol ? this.resolveCadenceSteps(song?.lyricsChordCadences?.[ch.symbol]) : null;
+          const chordSteps = occSteps || symSteps;
+          const savedShape = ch.symbol && Number.isInteger(Number(song?.lyricsChordShapes?.[ch.symbol]))
+            ? Number(song.lyricsChordShapes[ch.symbol])
+            : (Number.isInteger(ch.shapeIdx) ? ch.shapeIdx : 0);
+          const importedChord = {
+            rootPc: ch.rootPc,
+            type: ch.type,
+            beats: chordSteps ? Math.max(1, chordSteps.length / 2) : (ch.beats || 4),
+            shapeIdx: savedShape,
+          };
+          if (chordSteps) {
+            importedChord.customSteps = chordSteps.slice();
+          }
+          return importedChord;
+        }),
+        notes: '',
+      };
+
+      // Reflect section-level cadence from lyrics viewer
+      const secCadRaw = song?.lyricsSectionCadences?.[secType];
+      if (typeof secCadRaw === 'string' && secCadRaw) {
+        secObj.cadenceId = secCadRaw;
+      } else {
+        const secSteps = this.resolveCadenceSteps(secCadRaw);
+        if (secSteps) {
+          const matchedPreset = CHORD_CADENCES.find((c) => c.steps.join(',') === secSteps.join(','));
+          if (matchedPreset) {
+            secObj.cadenceId = matchedPreset.id;
+          } else {
+            secObj.customSteps = secSteps.slice();
+          }
+        }
+      }
+
+      return secObj;
+    });
+  },
+
+  persistComposerChordSteps(song, secId, cIdx, steps) {
+    if (!song || !Array.isArray(steps) || steps.length < 2) return;
+    const sec = song.sections?.find((s) => s.id === secId);
+    const ch = sec?.chords?.[cIdx];
+    if (!ch || ch.kind === 'tab') return;
+    ch.customSteps = steps.slice();
+    ch.beats = Math.max(1, steps.length / 2);
+    delete this.state.momentaryChordSteps[`${secId}:${cIdx}`];
+    song.updatedAt = Date.now();
+    this.save();
   },
 
   /**
@@ -603,24 +829,39 @@ export const ModComposer = {
   stopPlayback(container) {
     AudioEngine.stopSequence();
     this.state.isPlaying = false;
+    this.state.playingLyrics = false;
     this.state.playingSectionId = null;
     this.state.activeChordKey = null;
     this.state.activeRepInfo = null;
     this.state.activeBeat = -1;
     this.state.activeStep = -1;
     this.state.activeTabCol = -1;
+    this.state.activeLyricsEventIdx = -1;
+    this.state.activeLyricsTabCol = -1;
     const target = container || this._lastContainer;
     if (target) {
       target.querySelectorAll('.composer-chord-card, .stage-chord-card, .stage-tab-row, .summary-chord-tag').forEach((el) => el.classList.remove('playing'));
       target.querySelectorAll('.composer-sec-card').forEach((el) => el.classList.remove('playing-section'));
       target.querySelectorAll('.beat-dot').forEach((d) => d.classList.remove('on'));
       target.querySelectorAll('.mini-strum-cell, .strum-edit-btn, .tab-prev-cell, .stage-tab-note, .tab-col-hdr, .tab-cell-input').forEach((c) => c.classList.remove('is-now'));
+      target.querySelectorAll('.cs-chord, .cs-chord-static, .cs-tab-block').forEach((el) => el.classList.remove('is-playing'));
+      target.querySelectorAll('.cs-lyric-seg').forEach((el) => el.classList.remove('is-active-seg', 'is-sweeping', 'is-swept'));
+      target.querySelectorAll('.hud-lyric-active').forEach((el) => el.classList.remove('is-sweeping'));
+      target.querySelectorAll('.cs-line-lyric').forEach((el) => el.classList.remove('is-active-line'));
+      target.querySelectorAll('.cs-line-chords').forEach((el) => el.classList.remove('is-active-chord-line'));
+      const hudBar = target.querySelector('#stage-hud-progress-fill');
+      if (hudBar) hudBar.classList.remove('running');
       target.querySelectorAll('[data-rep-status]').forEach((el) => { el.hidden = true; });
       highlightStrumStep(target, 'comp-pb', -1);
       const b = target.querySelector('#comp-play-song');
       if (b) b.innerHTML = `${icon('play', 14)}<span>Tocar Música</span>`;
       const sb = target.querySelector('#stage-comp-play');
-      if (sb) sb.innerHTML = `${icon('play', 14)}<span>Tocar Música</span>`;
+      if (sb) {
+        const label = sb.dataset.idleLabel || 'Tocar Música';
+        sb.innerHTML = `${icon('play', 14)}<span>${escapeHtml(label)}</span>`;
+      }
+      const scb = target.querySelector('#stage-cifra-play');
+      if (scb) scb.innerHTML = `${icon('play', 14)}<span>Tocar Cifra</span>`;
     }
   },
 
@@ -665,11 +906,584 @@ export const ModComposer = {
       keyPc: 0,
       bpm: RhythmEngine.bpm || 110,
       updatedAt: Date.now(),
+      lyrics: '',
+      lyricsChordShapes: {},
       sections: [
         { id: `sec_${Date.now()}_1`, type: 'Verso', repeats: 2, scaleId: 'major', scaleRootPc: 0, chords: [{ rootPc: 0, type: 'maj', beats: 4, shapeIdx: 0 }, { rootPc: 7, type: 'maj', beats: 4, shapeIdx: 0 }], notes: '' },
         { id: `sec_${Date.now()}_2`, type: 'Refrão', repeats: 2, scaleId: 'pentatonic_major', scaleRootPc: 0, chords: [{ rootPc: 5, type: 'maj', beats: 4, shapeIdx: 0 }, { rootPc: 7, type: 'maj', beats: 4, shapeIdx: 0 }], notes: '' },
       ],
     };
+  },
+
+  applyCapoToTuning(tuning, capo = 0) {
+    const shift = Math.max(0, Math.min(12, Number(capo) || 0));
+    if (!shift || !tuning || !Array.isArray(tuning.midi)) return tuning;
+    return {
+      ...tuning,
+      midi: tuning.midi.map((m) => m + shift),
+    };
+  },
+
+  getLyricsChordVoicing(song, symbol, tuning) {
+    const parsed = parseChordSymbol(symbol);
+    if (!parsed) return { parsed: null, pool: [], safeIdx: 0, voicing: null };
+    const basePool = ChordEngine.getVoicings(parsed.rootPc, parsed.typeId, tuning);
+    if (!basePool.length) return { parsed, pool: [], safeIdx: 0, voicing: null };
+    // Exact parity with ModChords; for explicit slash chords (e.g. D/F#, C/G), prioritize matching bass voicings first
+    let pool = basePool;
+    if (parsed.bassPc !== null) {
+      const matchingBass = basePool.filter((v) => v.bassPc === parsed.bassPc);
+      if (matchingBass.length) {
+        const rest = basePool.filter((v) => v.bassPc !== parsed.bassPc);
+        pool = [...matchingBass, ...rest];
+      }
+    }
+    const rawIdx = Number(song?.lyricsChordShapes?.[symbol]);
+    const idx = Number.isInteger(rawIdx) ? rawIdx : 0;
+    const safeIdx = ((idx % pool.length) + pool.length) % pool.length;
+    return { parsed, pool, safeIdx, voicing: pool[safeIdx] };
+  },
+
+  cycleLyricsChordShape(song, symbol, delta, tuning) {
+    if (!song || !symbol) return null;
+    const { pool, safeIdx } = this.getLyricsChordVoicing(song, symbol, tuning);
+    if (pool.length <= 1) return pool[0] || null;
+    const nextIdx = (safeIdx + delta + pool.length) % pool.length;
+    if (!song.lyricsChordShapes || typeof song.lyricsChordShapes !== 'object') {
+      song.lyricsChordShapes = {};
+    }
+    song.lyricsChordShapes[symbol] = nextIdx;
+    song.updatedAt = Date.now();
+    this.save();
+    return pool[nextIdx] || null;
+  },
+
+  playChordBySymbol(symbol, tuning, capo = 0, song = null) {
+    const activeSong = song || this.getActiveSong();
+    const { parsed, voicing } = this.getLyricsChordVoicing(activeSong, symbol, tuning);
+    if (!parsed) return false;
+    const shift = Math.max(0, Math.min(12, Number(capo) || 0));
+    const baseMidis = voicing
+      ? voicing.stringNotes.filter((n) => !n.muted).map((n) => n.midi)
+      : Theory.getChordType(parsed.typeId).intervals.map((iv) => 48 + parsed.rootPc + iv);
+    AudioEngine.playChord(shift ? baseMidis.map((m) => m + shift) : baseMidis);
+    return true;
+  },
+
+  playEmbeddedTab(rawTab, song, tuning, capo = 0) {
+    const parsedCols = parseAsciiTab(rawTab, tuning);
+    if (!Array.isArray(parsedCols) || !parsedCols.length) return false;
+    const capoTuning = this.applyCapoToTuning(tuning, capo);
+    AudioEngine.stopSequence();
+    AudioEngine.playProgression([{
+      kind: 'tab',
+      tab: { id: 'cs_preview_tab', kind: 'tab', title: 'Tab', cols: parsedCols },
+      tuning: capoTuning,
+    }], {
+      bpm: this.getEffectiveBpm(song),
+      loop: false,
+    });
+    return true;
+  },
+
+  updateStageCifraHud(container, ev, nextEv, tuning, itemDurMs = 2000) {
+    const hud = container?.querySelector('#stage-cifra-hud');
+    if (!hud || !ev) return;
+
+    const secEl = hud.querySelector('#stage-hud-section');
+    if (secEl) secEl.textContent = ev.sectionLabel ? `[${ev.sectionLabel}]` : 'Cifra';
+
+    const chordEl = hud.querySelector('#stage-hud-chord');
+    if (chordEl) {
+      chordEl.textContent = ev.kind === 'tab'
+        ? `TAB · ${ev.title || 'Solo'}`
+        : ev.kind === 'solo_layer'
+          ? `${ev.symbol} + TAB`
+          : ev.symbol;
+    }
+
+    const diagEl = hud.querySelector('#stage-hud-diagram');
+    if (diagEl) {
+      if ((ev.kind === 'chord' || ev.kind === 'solo_layer') && ev.parsed) {
+        const { voicing } = this.getLyricsChordVoicing(this.getActiveSong(), ev.symbol, tuning);
+        diagEl.innerHTML = voicing
+          ? renderVerticalChordSVG(voicing, { compact: true })
+          : `<span class="badge badge-gold">${escapeHtml(ev.symbol)}</span>`;
+      } else {
+        const ctx = ev.contextChords?.length ? ev.contextChords.join(' · ') : 'Solo / Dedilhado';
+        diagEl.innerHTML = `<div class="stage-hud-tab-pill"><span class="badge badge-info">TAB</span><span class="small muted-text">${escapeHtml(ctx)}</span></div>`;
+      }
+    }
+
+    const lyricNowEl = hud.querySelector('#stage-hud-lyric-now');
+    if (lyricNowEl) {
+      if (ev.kind === 'tab' || ev.kind === 'solo_layer') {
+        lyricNowEl.innerHTML = `<span class="hud-lyric-inst">${escapeHtml(ev.lyricLine || 'Solo / Tablatura')}</span>`;
+      } else if (ev.isHeldAfterLyric && !ev.segments?.length && ev.lyricLine) {
+        // Chord plays after the lyric line ended (e.g. Em7, D after "If you knew"):
+        // Keep the lyric calmly colored without re-sweeping!
+        lyricNowEl.innerHTML = `<div class="hud-lyric-main"><span class="hud-lyric-held">${escapeHtml(ev.lyricLine)}</span></div>`;
+      } else if (ev.lyricLine || ev.carryoverText) {
+        const leadHtml = ev.leadLyrics
+          ? `<div class="hud-lyric-lead">${escapeHtml(ev.leadLyrics)}</div>`
+          : '';
+        const mainHtml = ev.lyricActive
+          ? `<div class="hud-lyric-main">${escapeHtml(ev.lyricBefore)}<span class="hud-lyric-active is-sweeping" data-hud-seg="0">${escapeHtml(ev.lyricActive)}</span>${escapeHtml(ev.lyricAfter)}</div>`
+          : '';
+        const carryHtml = ev.carryoverText
+          ? `<div class="hud-lyric-carry"><span class="hud-lyric-active is-sweeping" data-hud-seg="1">${escapeHtml(ev.carryoverText)}</span></div>`
+          : '';
+        lyricNowEl.innerHTML = `${leadHtml}${mainHtml}${carryHtml}`;
+        if (itemDurMs > 0) {
+          const hudSegs = [...lyricNowEl.querySelectorAll('[data-hud-seg]')];
+          const totalLen = hudSegs.reduce((acc, el) => acc + Math.max(1, (el.textContent || '').length), 0);
+          let elapsed = 0;
+          hudSegs.forEach((el) => {
+            const segLen = Math.max(1, (el.textContent || '').length);
+            const segDur = Math.max(80, Math.round((segLen / totalLen) * itemDurMs));
+            el.style.setProperty('--sweep-delay', `${Math.round(elapsed)}ms`);
+            el.style.setProperty('--sweep-dur', `${segDur}ms`);
+            elapsed += segDur;
+          });
+        }
+      } else {
+        lyricNowEl.innerHTML = `<span class="hud-lyric-inst">Instrumental${ev.sectionLabel ? ` · ${escapeHtml(ev.sectionLabel)}` : ''}</span>`;
+      }
+    }
+
+    const lyricNextEl = hud.querySelector('#stage-hud-lyric-next');
+    if (lyricNextEl) {
+      lyricNextEl.textContent = ev.nextLyricLine ? `A seguir: ${ev.nextLyricLine}` : '';
+      lyricNextEl.hidden = !ev.nextLyricLine;
+    }
+
+    const nextChordEl = hud.querySelector('#stage-hud-next-chord');
+    if (nextChordEl) {
+      nextChordEl.textContent = nextEv
+        ? (nextEv.kind === 'tab' ? `TAB (${nextEv.title || 'Solo'})` : nextEv.symbol)
+        : 'Fim';
+    }
+
+    const fillEl = hud.querySelector('#stage-hud-progress-fill');
+    if (fillEl) {
+      fillEl.classList.remove('running');
+      fillEl.style.setProperty('--sweep-dur', `${Math.max(120, Math.round(itemDurMs))}ms`);
+      void fillEl.offsetWidth;
+      fillEl.classList.add('running');
+    }
+  },
+
+  playLyricsSheet(container, app, song, tuning, startEventIdx = 0) {
+    const timeline = buildChordSheetTimeline(song.lyrics || '', tuning);
+    if (!timeline.events.length) {
+      app?.toast?.('Nenhum acorde ou tablatura encontrado na cifra para tocar.');
+      return false;
+    }
+
+    this.stopPlayback(container);
+
+    const safeStart = Math.max(0, Math.min(timeline.events.length - 1, Number(startEventIdx) || 0));
+    const slicedEvents = timeline.events.slice(safeStart);
+    const capo = timeline.meta?.capo || 0;
+    const capoTuning = this.applyCapoToTuning(tuning, capo);
+    const bpm = this.getEffectiveBpm(song);
+    const cadence = this.getEffectiveCadenceId(song);
+
+    const timelineItems = slicedEvents.map((ev) => {
+      if (ev.kind === 'solo_layer') {
+        return {
+          kind: 'solo_layer',
+          tuning: capoTuning,
+          backingChords: (ev.backingChords || []).map((bc) => {
+            const { voicing } = this.getLyricsChordVoicing(song, bc.symbol, tuning);
+            const baseMidis = voicing
+              ? voicing.stringNotes.filter((n) => !n.muted).map((n) => n.midi)
+              : Theory.getChordType(bc.parsed.typeId).intervals.map((iv) => 48 + bc.parsed.rootPc + iv);
+            return {
+              midis: capo ? baseMidis.map((m) => m + capo) : baseMidis,
+              customSteps: this.getCadenceStepsForLyricsEvent(song, {
+                symbol: bc.symbol,
+                sectionLabel: bc.sectionLabel || ev.backingSectionLabel,
+                occKey: bc.occKey,
+              }),
+              cadence,
+            };
+          }),
+          tabs: (ev.tabs || []).map((t) => ({ tab: t.tab, tuning: capoTuning })),
+        };
+      }
+      if (ev.kind === 'tab') {
+        return { kind: 'tab', tab: ev.tab, tuning: capoTuning };
+      }
+      const { voicing } = this.getLyricsChordVoicing(song, ev.symbol, tuning);
+      const baseMidis = voicing
+        ? voicing.stringNotes.filter((n) => !n.muted).map((n) => n.midi)
+        : Theory.getChordType(ev.parsed.typeId).intervals.map((iv) => 48 + ev.parsed.rootPc + iv);
+      return {
+        midis: capo ? baseMidis.map((m) => m + capo) : baseMidis,
+        customSteps: this.getCadenceStepsForLyricsEvent(song, ev),
+        cadence,
+      };
+    });
+
+    const scrollStageTarget = (stageLyrics, scrollTarget) => {
+      if (!stageLyrics || !scrollTarget) return;
+      const overlay = container.querySelector('#comp-stage-overlay');
+      const isSplit = Boolean(overlay?.querySelector('.stage-content-layout.is-split-all'));
+      const scrollBox = isSplit ? stageLyrics : overlay;
+      if (scrollBox && typeof scrollBox.getBoundingClientRect === 'function') {
+        const boxRect = scrollBox.getBoundingClientRect();
+        const targetRect = scrollTarget.getBoundingClientRect();
+        const hud = stageLyrics.querySelector('#stage-cifra-hud');
+        const hudH = hud && !hud.hidden ? hud.getBoundingClientRect().height + 20 : 24;
+        const visibleH = Math.max(120, boxRect.height - hudH);
+        const desiredTop = scrollBox.scrollTop + (targetRect.top - boxRect.top) - hudH - visibleH * 0.28;
+        if (typeof scrollBox.scrollTo === 'function') {
+          scrollBox.scrollTo({ top: Math.max(0, desiredTop), behavior: 'smooth' });
+        } else {
+          scrollBox.scrollTop = Math.max(0, desiredTop);
+        }
+      } else {
+        scrollTarget?.scrollIntoView?.({ behavior: 'smooth', block: 'center', inline: 'nearest' });
+      }
+    };
+
+    const syncRightStagePane = (symbol, tabTitle = '') => {
+      const rightPane = container.querySelector('.stage-sections-wrap');
+      if (!rightPane || rightPane.hidden) return;
+      let matched = null;
+      rightPane.querySelectorAll('.stage-chord-card').forEach((card) => {
+        const isMatch = Boolean(symbol) && !matched && card.dataset.chordSym === symbol;
+        card.classList.toggle('playing', isMatch);
+        if (isMatch) matched = card;
+      });
+      rightPane.querySelectorAll('.stage-tab-row').forEach((row) => {
+        const isMatch = Boolean(tabTitle) && !matched && row.dataset.tabTitle === tabTitle;
+        row.classList.toggle('playing', isMatch);
+        if (isMatch) matched = row;
+      });
+      if (matched && typeof rightPane.getBoundingClientRect === 'function') {
+        const pRect = rightPane.getBoundingClientRect();
+        const mRect = matched.getBoundingClientRect();
+        const desired = rightPane.scrollTop + (mRect.top - pRect.top) - 24;
+        if (typeof rightPane.scrollTo === 'function') {
+          rightPane.scrollTo({ top: Math.max(0, desired), behavior: 'smooth' });
+        }
+      }
+    };
+
+    this.state.isPlaying = true;
+    this.state.playingLyrics = true;
+    this.state.activeLyricsEventIdx = safeStart;
+    this.state.activeLyricsTabCol = -1;
+
+    const mainPlayBtn = container.querySelector('#comp-play-song');
+    if (mainPlayBtn) mainPlayBtn.innerHTML = `${icon('stop', 14)}<span>Parar</span>`;
+    const stagePlayBtn = container.querySelector('#stage-comp-play');
+    if (stagePlayBtn) stagePlayBtn.innerHTML = `${icon('stop', 14)}<span>Parar</span>`;
+    const cifraPlayBtn = container.querySelector('#stage-cifra-play');
+    if (cifraPlayBtn) cifraPlayBtn.innerHTML = `${icon('stop', 14)}<span>Parar Cifra</span>`;
+
+    AudioEngine.playProgression(timelineItems, {
+      bpm,
+      cadence,
+      loop: false,
+      onChord: (relIdx, itemDurMs = 2000) => {
+        const evIdx = safeStart + relIdx;
+        const ev = timeline.events[evIdx];
+        if (!ev) return;
+        const nextEv = timeline.events[evIdx + 1] || null;
+        this.state.activeLyricsEventIdx = evIdx;
+        this.state.activeLyricsTabCol = -1;
+
+        this.updateStageCifraHud(container, ev, nextEv, tuning, itemDurMs);
+        syncRightStagePane(ev.kind === 'chord' || ev.kind === 'solo_layer' ? ev.symbol : '', ev.kind === 'tab' ? (ev.title || '') : '');
+
+        const stageLyrics = container.querySelector('.stage-lyrics-block');
+        if (stageLyrics) {
+          stageLyrics.querySelectorAll('.stage-tab-note.is-now').forEach((n) => n.classList.remove('is-now'));
+
+          let scrollTarget = null;
+          stageLyrics.querySelectorAll('[data-cs-event]').forEach((el) => {
+            const matchesEv = Number(el.dataset.csEvent) === evIdx;
+            const isSub = el.dataset.csSubChord !== undefined || el.dataset.csSubTab !== undefined;
+            const isNow = matchesEv && (!isSub || Number(el.dataset.csSubChord) === 0 || Number(el.dataset.csSubTab) === 0);
+            el.classList.toggle('is-playing', isNow);
+            if (isNow && !scrollTarget) scrollTarget = el;
+          });
+
+          const isHeldOnly = Boolean(ev.isHeldAfterLyric && (!ev.segments || !ev.segments.length));
+          const activeLineSet = new Set(
+            isHeldOnly && ev.heldLyricBlockIdx >= 0
+              ? [ev.heldLyricBlockIdx]
+              : (ev.lyricBlockIndices || (ev.lyricBlockIdx >= 0 ? [ev.lyricBlockIdx] : []))
+          );
+          stageLyrics.querySelectorAll('[data-cs-lyric-block]').forEach((el) => {
+            el.classList.toggle('is-active-line', activeLineSet.has(Number(el.dataset.csLyricBlock)));
+          });
+          stageLyrics.querySelectorAll('[data-cs-block]').forEach((el) => {
+            el.classList.toggle('is-active-chord-line', Number(el.dataset.csBlock) === ev.blockIdx);
+          });
+
+          const activeSegs = [];
+          stageLyrics.querySelectorAll('[data-cs-seg]').forEach((el) => {
+            const segEv = Number(el.dataset.csSeg);
+            const parentLine = el.closest?.('[data-cs-lyric-block]');
+            const parentLineIdx = parentLine ? Number(parentLine.dataset.csLyricBlock) : -1;
+            el.classList.remove('is-active-seg', 'is-sweeping', 'is-swept');
+            if (!isHeldOnly && segEv === evIdx) {
+              activeSegs.push(el);
+            } else if (segEv < evIdx && activeLineSet.has(parentLineIdx)) {
+              el.classList.add('is-swept');
+            }
+          });
+
+          if (activeSegs.length) {
+            activeSegs.sort((a, b) => Number(a.dataset.csSegOrd || 0) - Number(b.dataset.csSegOrd || 0));
+            const totalChars = activeSegs.reduce((acc, el) => acc + Math.max(1, (el.textContent || '').length), 0);
+            let elapsedMs = 0;
+            activeSegs.forEach((el) => {
+              const chars = Math.max(1, (el.textContent || '').length);
+              const segDur = Math.max(90, Math.round((chars / totalChars) * itemDurMs));
+              el.style.setProperty('--sweep-delay', `${Math.round(elapsedMs)}ms`);
+              el.style.setProperty('--sweep-dur', `${segDur}ms`);
+              void el.offsetWidth;
+              el.classList.add('is-active-seg', 'is-sweeping');
+              elapsedMs += segDur;
+            });
+          }
+
+          scrollStageTarget(stageLyrics, scrollTarget);
+        }
+      },
+      onBackingChord: (relIdx, subChordIdx, barMs = 2000) => {
+        const evIdx = safeStart + relIdx;
+        const ev = timeline.events[evIdx];
+        if (!ev || ev.kind !== 'solo_layer') return;
+        const bc = ev.backingChords?.[subChordIdx];
+        if (!bc) return;
+        const nextBc = ev.backingChords?.[subChordIdx + 1] || timeline.events[evIdx + 1] || null;
+        this.updateStageCifraHud(container, {
+          ...ev,
+          symbol: bc.symbol,
+          parsed: bc.parsed,
+        }, nextBc ? { kind: 'chord', symbol: nextBc.symbol || nextBc.title || 'Fim' } : null, tuning, barMs);
+        syncRightStagePane(bc.symbol, '');
+
+        const stageLyrics = container.querySelector('.stage-lyrics-block');
+        if (stageLyrics) {
+          stageLyrics.querySelectorAll(`[data-cs-event="${evIdx}"][data-cs-sub-chord]`).forEach((el) => {
+            el.classList.toggle('is-playing', Number(el.dataset.csSubChord) === subChordIdx);
+          });
+        }
+      },
+      onTabCol: (relIdx, colIdx, beatIdx, colMs = 260, subTabIdx = 0) => {
+        const evIdx = safeStart + relIdx;
+        const sweepMs = `${Math.max(85, Math.round(colMs))}ms`;
+        this.state.activeLyricsTabCol = colIdx;
+        this.state.activeBeat = beatIdx;
+        container.querySelectorAll('.beat-dot').forEach((d, bi) => d.classList.toggle('on', bi === (beatIdx % 4)));
+
+        const cardKey = `cs_tab_${evIdx}_${subTabIdx}`;
+        const stageLyrics = container.querySelector('.stage-lyrics-block');
+        if (stageLyrics) {
+          let activeTabBlock = null;
+          stageLyrics.querySelectorAll(`[data-cs-event="${evIdx}"][data-cs-sub-tab]`).forEach((el) => {
+            const isNowTab = Number(el.dataset.csSubTab) === subTabIdx;
+            el.classList.toggle('is-playing', isNowTab);
+            if (isNowTab) activeTabBlock = el;
+          });
+          if (activeTabBlock && colIdx === 0) {
+            scrollStageTarget(stageLyrics, activeTabBlock);
+          }
+        }
+        container.querySelectorAll('.stage-tab-ascii').forEach((asciiEl) => {
+          const isTarget = asciiEl.dataset.tabCardKey === cardKey;
+          asciiEl.querySelectorAll('.stage-tab-note').forEach((noteEl) => {
+            noteEl.classList.remove('is-now');
+            if (isTarget && Number(noteEl.dataset.tcol) === colIdx) {
+              noteEl.style.setProperty('--sweep-dur', sweepMs);
+              void noteEl.offsetWidth;
+              noteEl.classList.add('is-now');
+            }
+          });
+        });
+      },
+      onBeatStep: (relIdx, stepIdx, beatIdx) => {
+        this.state.activeStep = stepIdx;
+        this.state.activeBeat = beatIdx;
+        container.querySelectorAll('.beat-dot').forEach((d, bi) => d.classList.toggle('on', bi === (beatIdx % 4)));
+      },
+      onEnd: () => {
+        this.stopPlayback(container);
+      },
+    });
+    return true;
+  },
+
+  getSongQuickChordNames(song) {
+    const seen = new Set();
+    const out = [];
+    (song?.sections || []).forEach((sec) => {
+      (sec.chords || []).forEach((ch) => {
+        if (!ch || ch.kind === 'tab') return;
+        const name = Theory.getChordDisplayName(ch.rootPc, ch.type);
+        if (!seen.has(name)) {
+          seen.add(name);
+          out.push(name);
+        }
+      });
+    });
+    extractUniqueChords(song?.lyrics || '').forEach((c) => {
+      if (!seen.has(c.symbol)) {
+        seen.add(c.symbol);
+        out.push(c.symbol);
+      }
+    });
+    return out;
+  },
+
+  renderLyricsInsertChipsHTML(song) {
+    const quickChords = this.getSongQuickChordNames(song);
+    return `
+      <span class="muted-text small">Inserir no cursor:</span>
+      <button type="button" class="pill-btn pill-xs cs-insert-tag" data-ins-text="[Primeira Parte]\n\n">[Primeira Parte]</button>
+      <button type="button" class="pill-btn pill-xs cs-insert-tag" data-ins-text="[Refrão]\n\n">[Refrão]</button>
+      <button type="button" class="pill-btn pill-xs cs-insert-tag" data-ins-text="[Solo] ">[Solo]</button>
+      ${quickChords.length ? '<span class="divider-v"></span>' : ''}
+      ${quickChords.slice(0, 14).map((name) => `
+        <button type="button" class="pill-btn pill-xs cs-insert-chord" data-ins-chord="${escapeHtml(name)}" title="Inserir acorde ${escapeHtml(name)} na posição do cursor">${escapeHtml(name)}</button>
+      `).join('')}
+    `;
+  },
+
+  renderLyricsDictionaryHTML(song, lyricsText, tuning) {
+    const unique = extractUniqueChords(lyricsText);
+    if (!unique.length || !this.state.lyricsShowDiagrams) return '';
+    return `
+      <div class="cs-dict-wrap">
+        <div class="cs-dict-head">
+          <span class="field-label" style="margin:0;">Acordes usados na cifra (${unique.length}) — clique para ouvir, altere o shape ou defina a levada do acorde</span>
+        </div>
+        <div class="cs-dict-strip">
+          ${unique.map((ch) => {
+            const { pool, safeIdx, voicing } = this.getLyricsChordVoicing(song, ch.symbol, tuning);
+            const isActive = this.state.activeLyricsChord === ch.symbol;
+            const chordCadRaw = song?.lyricsChordCadences?.[ch.symbol] || '';
+            const chordCadId = typeof chordCadRaw === 'string' ? chordCadRaw : '';
+            const chordCadCustomSteps = Array.isArray(chordCadRaw) && chordCadRaw.length >= 2 ? chordCadRaw : null;
+            return `
+              <div class="cs-dict-card ${isActive ? 'active' : ''}" data-cs-card="${escapeHtml(ch.symbol)}">
+                <div class="cs-dict-card-head">
+                  <strong class="cs-dict-symbol">${escapeHtml(ch.symbol)}</strong>
+                  ${voicing?.caged ? `<span class="caged-dot" style="background:${Theory.getCagedColor(voicing.caged)}" title="Sistema CAGED ${voicing.caged}">${voicing.caged}</span>` : ''}
+                </div>
+                <div class="cs-dict-play" role="button" tabindex="0" data-cs-chord="${escapeHtml(ch.symbol)}" title="Ouvir acorde ${escapeHtml(ch.symbol)}">
+                  ${voicing ? renderVerticalChordSVG(voicing, { compact: false }) : `<span class="muted-text small">${escapeHtml(ch.symbol)}</span>`}
+                </div>
+                ${pool.length > 1 ? `
+                  <div class="cs-dict-stepper">
+                    <button type="button" class="btn btn-ghost btn-icon-xs cs-dict-prev" data-cs-sym="${escapeHtml(ch.symbol)}" aria-label="Shape anterior de ${escapeHtml(ch.symbol)}" title="Shape anterior">${icon('chevronLeft', 11)}</button>
+                    <span class="stepper-text">Shape ${safeIdx + 1}/${pool.length}</span>
+                    <button type="button" class="btn btn-ghost btn-icon-xs cs-dict-next" data-cs-sym="${escapeHtml(ch.symbol)}" aria-label="Próximo shape de ${escapeHtml(ch.symbol)}" title="Próximo shape">${icon('chevronRight', 11)}</button>
+                  </div>
+                ` : ''}
+                ${voicing ? `<div class="cs-dict-label" title="${escapeHtml(voicing.label)} · Casas ${voicing.minFret}–${voicing.maxFret}">${escapeHtml(voicing.label)} · Casas ${voicing.minFret}–${voicing.maxFret}</div>` : ''}
+                <select class="select-control select-xs cs-dict-cadence-sel" data-cs-sym="${escapeHtml(ch.symbol)}" aria-label="Levada específica do acorde ${escapeHtml(ch.symbol)}" title="Levada do acorde (prioridade máxima)">
+                  <option value="" ${!chordCadId && !chordCadCustomSteps ? 'selected' : ''}>Levada: Herdar</option>
+                  ${chordCadCustomSteps ? `<option value="__custom__" selected>${escapeHtml(getCadenceLabel(chordCadCustomSteps))} (${chordCadCustomSteps.length}p)</option>` : ''}
+                  ${CHORD_CADENCES.map((c) => `<option value="${escapeHtml(c.id)}" ${chordCadId === c.id ? 'selected' : ''}>${escapeHtml(c.label)}</option>`).join('')}
+                </select>
+              </div>
+            `;
+          }).join('')}
+        </div>
+      </div>
+    `;
+  },
+
+  renderLyricsCardHTML(song, tuning) {
+    const lyrics = String(song.lyrics || '');
+    const uniqueChords = extractUniqueChords(lyrics);
+    const mode = this.state.lyricsViewMode || 'split';
+    const expanded = this.state.lyricsExpanded !== false;
+    const placeholder = `[Primeira Parte]\n\n            Cm\nDoente de amor procurei remédio\n           Bb\nNa vida noturna\n\n[Refrão]\n\nC              G\n  Sair de que jeito...`;
+
+    return `
+      <section class="card composer-lyrics-card" id="comp-lyrics-section">
+        <div class="cs-card-head">
+          <div class="cs-card-title-group">
+            <h3 class="card-title icon-label" style="margin:0;">${icon('fileText', 16)} Letra &amp; Cifra</h3>
+            <span class="badge badge-info">Estilo Cifra Club</span>
+            ${uniqueChords.length ? `<span id="comp-lyrics-chord-count" class="badge badge-gold mono-text">${uniqueChords.length} acorde${uniqueChords.length > 1 ? 's' : ''}</span>` : `<span id="comp-lyrics-chord-count" class="badge badge-muted">Sem cifra</span>`}
+          </div>
+
+          <div class="cs-toolbar">
+            ${expanded ? `
+              <div class="pill-group" role="group" aria-label="Modo da letra e cifra">
+                <button type="button" class="pill-btn pill-xs ${mode === 'split' ? 'active' : ''}" data-lyrics-mode="split">Dividido</button>
+                <button type="button" class="pill-btn pill-xs ${mode === 'edit' ? 'active' : ''}" data-lyrics-mode="edit">Editar</button>
+                <button type="button" class="pill-btn pill-xs ${mode === 'view' ? 'active' : ''}" data-lyrics-mode="view">Visualizar</button>
+              </div>
+
+              <span class="divider-v"></span>
+
+              <div class="cs-tool-cluster" aria-label="Transpor cifra">
+                <button type="button" id="comp-lyrics-tr-down" class="btn btn-ghost btn-xs mono-text" title="Transpor cifra meio tom abaixo">-½</button>
+                <button type="button" id="comp-lyrics-tr-up" class="btn btn-ghost btn-xs mono-text" title="Transpor cifra meio tom acima">+½</button>
+              </div>
+
+              <div class="cs-tool-cluster" aria-label="Tamanho da fonte da cifra">
+                <button type="button" id="comp-lyrics-font-down" class="btn btn-ghost btn-xs" title="Diminuir fonte">A-</button>
+                <button type="button" id="comp-lyrics-font-up" class="btn btn-ghost btn-xs" title="Aumentar fonte">A+</button>
+              </div>
+
+              <button type="button" id="comp-lyrics-autoformat" class="btn btn-ghost btn-xs" title="Ajustar espaços, quebras de linha e acordes da cifra colada">${icon('sliders', 12)} Ajustar Cifra</button>
+              <button type="button" id="comp-lyrics-toggle-diags" class="btn ${this.state.lyricsShowDiagrams ? 'btn-accent-active' : 'btn-ghost'} btn-xs" title="Mostrar/ocultar diagramas dos acordes da cifra">${icon('guitar', 12)} Diagramas</button>
+              <button type="button" id="comp-lyrics-gen-tpl" class="btn btn-secondary btn-xs" title="Gerar estrutura [Sessões] a partir dos acordes já montados na música">${icon('sparkles', 12)} Gerar da Música</button>
+              <button type="button" id="comp-lyrics-sync-sec" class="btn btn-secondary btn-xs" title="Criar sessões e cards de acordes automaticamente a partir da cifra digitada/colada">${icon('layers', 12)} Importar → Sessões</button>
+            ` : ''}
+            <button type="button" id="comp-lyrics-collapse" class="btn btn-ghost btn-xs" aria-expanded="${expanded ? 'true' : 'false'}">
+              ${icon('chevronDown', 13)} ${expanded ? 'Recolher' : 'Abrir Letra'}
+            </button>
+          </div>
+        </div>
+
+        ${expanded ? `
+          ${mode !== 'view' ? `
+            <div class="cs-insert-bar" id="comp-lyrics-insert-bar">
+              ${this.renderLyricsInsertChipsHTML(song)}
+            </div>
+          ` : ''}
+
+          <div class="cs-workspace mode-${mode}">
+            ${mode !== 'view' ? `
+              <div class="cs-editor-pane">
+                <label class="sr-only" for="comp-lyrics-textarea">Letra e cifra da música</label>
+                <textarea id="comp-lyrics-textarea" class="cs-editor-textarea" rows="24" spellcheck="false" wrap="off" placeholder="${escapeHtml(placeholder)}">${escapeHtml(lyrics)}</textarea>
+                <div class="cs-editor-hint muted-text small">Cole diretamente do Cifra Club (a formatação e os acordes são ajustados automaticamente ao colar) ou digite os acordes acima da letra.</div>
+              </div>
+            ` : ''}
+
+            ${mode !== 'edit' ? `
+              <div class="cs-preview-pane" id="comp-lyrics-preview" aria-label="Visualização da cifra formatada">
+                ${renderChordSheetHTML(lyrics, {
+                  interactive: true,
+                  fontSize: this.state.lyricsFontSize,
+                  tuning,
+                  ...this.getLyricsCadenceSets(song),
+                })}
+              </div>
+            ` : ''}
+          </div>
+
+          <div id="comp-lyrics-dict">
+            ${this.renderLyricsDictionaryHTML(song, lyrics, tuning)}
+          </div>
+          <div id="comp-cs-hover-popover" class="cs-hover-popover" role="tooltip" hidden></div>
+        ` : ''}
+      </section>
+    `;
   },
 
   render(container, app) {
@@ -717,10 +1531,20 @@ export const ModComposer = {
     }
 
     const effBpm = this.getEffectiveBpm(song);
-    const effCadence = this.getEffectiveCadenceId();
-    const hasPersistedCadences = song.sections.some((sec) =>
-      (sec.chords || []).some((c) => c && c.kind !== 'tab' && Array.isArray(c.customSteps) && c.customSteps.length >= 2)
-    );
+    const effCadence = this.getEffectiveCadenceId(song);
+    const globalCustomSteps = this.resolveCadenceSteps(song.customCadenceSteps);
+    const hasGlobalCustomSteps = Boolean(globalCustomSteps);
+    const globalSteps = this.getGlobalCadenceSteps(song);
+    const globalCadLabel = hasGlobalCustomSteps
+      ? `${getCadenceLabel(globalCustomSteps)} (${globalCustomSteps.length}p)`
+      : (CHORD_CADENCES.find((c) => c.id === effCadence)?.label || 'Padrão');
+    const hasPersistedCadences = hasGlobalCustomSteps || song.sections.some((sec) =>
+      Boolean(sec.cadenceId)
+      || Boolean(this.resolveCadenceSteps(sec.customSteps))
+      || (sec.chords || []).some((c) => c && c.kind !== 'tab' && Array.isArray(c.customSteps) && c.customSteps.length >= 2)
+    ) || Object.keys(song.lyricsSectionCadences || {}).length > 0
+      || Object.keys(song.lyricsChordCadences || {}).length > 0
+      || Object.keys(song.lyricsEventCadences || {}).length > 0;
     const hasCustomCadences = Object.keys(this.state.momentaryChordSteps).length > 0 || hasPersistedCadences;
     const clip = this.state.itemClipboard;
     const savedTime = this.formatSavedTime(song.updatedAt);
@@ -774,18 +1598,37 @@ export const ModComposer = {
             mode: 'chord',
             bpm: effBpm,
             cadence: effCadence,
+            customSteps: globalCustomSteps,
             idPrefix: 'comp-pb',
             activeStep: this.state.activeStep,
             momentaryOnly: true,
+            extraActionHtml: `<button type="button" id="comp-edit-global-cadence" class="btn ${this.state.editingGlobalCadence || hasGlobalCustomSteps ? 'btn-gold-active' : 'btn-ghost'} btn-xs" title="Personalizar o número de batidas e os modos de toque da levada global">${icon('sliders', 12)} <span>${hasGlobalCustomSteps ? 'Levada Global Custom' : 'Editar Levada Global'}</span></button>`,
           })}
         </div>
 
+        ${this.state.editingGlobalCadence ? renderChordCadenceEditorHTML({
+          chordLabel: 'Levada Global da Música',
+          steps: globalSteps,
+          bpm: effBpm,
+          activeStep: -1,
+          canReplicate: hasGlobalCustomSteps,
+          replicateLabel: 'Usar Preset Padrão',
+          editorId: 'comp-global-cadence-editor',
+          durationLabel: 'Duração da Levada Global',
+          previewLabel: 'Testar Levada',
+          presetPlaceholder: 'Aplicar preset na levada global...',
+        }) : ''}
+
         <div class="add-section-bar">
-          <span class="field-label" style="margin:0;">Adicionar sessão:</span>
-          ${SECTION_TYPES.map((st) => `<button type="button" class="pill-btn pill-xs" data-add-sec="${escapeHtml(st)}">${icon('plus', 11)} ${escapeHtml(st)}</button>`).join('')}
-          ${hasCustomCadences ? `<button type="button" id="comp-reset-cad" class="btn btn-ghost btn-xs" style="margin-left:auto;">${icon('rotateCcw', 12)} Resetar Batidas Momentâneas</button>` : ''}
+          <label class="field-label" for="comp-new-sec-name" style="margin:0;">Nova sessão:</label>
+          <input type="text" id="comp-new-sec-name" class="input-control input-sm comp-new-sec-input" placeholder="Ex: Primeira Parte, Refrão, Solo..." aria-label="Nome da nova sessão">
+          <button type="button" id="comp-add-sec-btn" class="btn btn-secondary btn-xs">${icon('plus', 12)} Adicionar Sessão</button>
+          ${hasCustomCadences ? `<button type="button" id="comp-reset-cad" class="btn btn-ghost btn-xs" style="margin-left:auto;">${icon('rotateCcw', 12)} Resetar Batidas Custom</button>` : ''}
         </div>
       </section>
+
+      <!-- Cifra Club-Style Lyrics & Chords Editor / Viewer -->
+      ${this.renderLyricsCardHTML(song, tuning)}
 
       <!-- Sections with Summary Strip, Repeats, Visual Chord & TAB Cards -->
       <div class="composer-sections">
@@ -793,15 +1636,19 @@ export const ModComposer = {
           const sc = Theory.getScale(sec.scaleId);
           const scRootName = Theory.pcToNote(sec.scaleRootPc, Theory.useFlatsForRoot(sec.scaleRootPc));
           const reps = this.getSectionRepeats(sec);
-          const isEditingThisSec = this.state.editingKey && this.state.editingKey.secId === sec.id && this.state.editingKey.cIdx < sec.chords.length && sec.chords[this.state.editingKey.cIdx]?.kind !== 'tab';
-          const isEditingTabThisSec = this.state.editingTabKey && this.state.editingTabKey.secId === sec.id && this.state.editingTabKey.cIdx < sec.chords.length && sec.chords[this.state.editingTabKey.cIdx]?.kind === 'tab';
+          const isCollapsed = Boolean(this.state.collapsedSectionIds?.[sec.id]);
+          const secCustomSteps = this.resolveCadenceSteps(sec.customSteps);
+          const hasSecCustomSteps = Boolean(secCustomSteps);
+          const isEditingSecCadence = !isCollapsed && this.state.editingSectionCadenceId === sec.id;
+          const isEditingThisSec = !isCollapsed && this.state.editingKey && this.state.editingKey.secId === sec.id && this.state.editingKey.cIdx < sec.chords.length && sec.chords[this.state.editingKey.cIdx]?.kind !== 'tab';
+          const isEditingTabThisSec = !isCollapsed && this.state.editingTabKey && this.state.editingTabKey.secId === sec.id && this.state.editingTabKey.cIdx < sec.chords.length && sec.chords[this.state.editingTabKey.cIdx]?.kind === 'tab';
 
           return `
-            <section class="card composer-sec-card ${this.state.playingSectionId === sec.id ? 'playing-section' : ''}" data-sec-id="${escapeHtml(sec.id)}">
+            <section class="card composer-sec-card ${this.state.playingSectionId === sec.id ? 'playing-section' : ''} ${isCollapsed ? 'is-collapsed' : ''}" data-sec-id="${escapeHtml(sec.id)}">
               <!-- Top Section Summary Line -->
               <div class="sec-top-summary-bar">
                 <div class="sec-summary-left">
-                  <span class="sec-badge">${escapeHtml(sec.type)}</span>
+                  <input type="text" class="sec-name-input" data-sidx="${sIdx}" value="${escapeHtml(sec.type || '')}" placeholder="Nome da sessão..." aria-label="Nome da sessão" title="Clique para renomear esta sessão">
                   <div class="sec-repeat-control" title="Quantas vezes este trecho se repete">
                     ${icon('repeat', 12)}
                     <input type="number" class="sec-repeat-input mono-text" data-sidx="${sIdx}" min="1" max="16" value="${reps}" aria-label="Repetições de ${escapeHtml(sec.type)}">
@@ -814,15 +1661,26 @@ export const ModComposer = {
                 </div>
                 <div class="action-bar">
                   <button type="button" class="btn btn-primary btn-xs sec-play" data-sidx="${sIdx}">${icon('play', 12)} Tocar (${reps}×)</button>
+                  <button type="button" class="btn btn-ghost btn-xs sec-collapse-btn" data-sec-id="${escapeHtml(sec.id)}" aria-expanded="${isCollapsed ? 'false' : 'true'}" title="${isCollapsed ? 'Expandir sessão' : 'Recolher sessão'}">
+                    ${icon('chevronDown', 13)} <span>${isCollapsed ? 'Expandir' : 'Recolher'}</span>
+                  </button>
                   <button type="button" class="btn btn-ghost btn-icon-xs text-red sec-del" data-sidx="${sIdx}" aria-label="Remover sessão ${escapeHtml(sec.type)}">${icon('trash', 13)}</button>
                 </div>
               </div>
 
+              ${!isCollapsed ? `
               <!-- Section Settings Row -->
               <div class="sec-meta-row">
-                <select class="select-control select-xs sec-type-sel" data-sidx="${sIdx}" aria-label="Tipo de sessão">
-                  ${SECTION_TYPES.map((t) => `<option value="${escapeHtml(t)}" ${t === sec.type ? 'selected' : ''}>${escapeHtml(t)}</option>`).join('')}
+                <span class="muted-text small">Levada da sessão:</span>
+                <select class="select-control select-xs sec-cadence-sel" data-sidx="${sIdx}" aria-label="Levada da sessão ${escapeHtml(sec.type)}">
+                  <option value="" ${!sec.cadenceId && !hasSecCustomSteps ? 'selected' : ''}>Global (${escapeHtml(globalCadLabel)})</option>
+                  ${hasSecCustomSteps ? `<option value="__custom__" selected>${escapeHtml(getCadenceLabel(secCustomSteps))} (${secCustomSteps.length}p)</option>` : ''}
+                  ${CHORD_CADENCES.map((c) => `<option value="${escapeHtml(c.id)}" ${!hasSecCustomSteps && sec.cadenceId === c.id ? 'selected' : ''}>${escapeHtml(c.label)}</option>`).join('')}
                 </select>
+                <button type="button" class="btn ${isEditingSecCadence || hasSecCustomSteps ? 'btn-gold-active' : 'btn-ghost'} btn-xs sec-edit-cadence" data-sidx="${sIdx}" data-sec-id="${escapeHtml(sec.id)}" title="Personalizar o número de batidas e modos de toque desta sessão">
+                  ${icon('sliders', 12)} ${hasSecCustomSteps ? 'Levada Custom' : 'Editar Levada'}
+                </button>
+                <span class="divider-v"></span>
                 <span class="muted-text small">Escala sugerida:</span>
                 <select class="select-control select-xs sec-scale-root" data-sidx="${sIdx}" aria-label="Tônica da escala sugerida">
                   ${Theory.getAllRoots().map((r) => `<option value="${r.pc}" ${r.pc === sec.scaleRootPc ? 'selected' : ''}>${r.short || r.label}</option>`).join('')}
@@ -832,6 +1690,20 @@ export const ModComposer = {
                 </select>
                 <button type="button" class="btn btn-ghost btn-xs sec-open-scale" data-r="${sec.scaleRootPc}" data-sc="${escapeHtml(sec.scaleId)}">Ver Escala ${icon('arrowRight', 12)}</button>
               </div>
+
+              <!-- Inline Per-Section Cadence Editor -->
+              ${isEditingSecCadence ? renderChordCadenceEditorHTML({
+                chordLabel: `Sessão: ${sec.type}`,
+                steps: this.getSectionCadenceSteps(song, sec),
+                bpm: effBpm,
+                activeStep: -1,
+                canReplicate: Boolean(hasSecCustomSteps || sec.cadenceId),
+                replicateLabel: 'Herdar Global',
+                editorId: `comp-sec-cadence-editor-${sIdx}`,
+                durationLabel: 'Duração da Levada da Sessão',
+                previewLabel: 'Testar Levada',
+                presetPlaceholder: 'Aplicar preset nesta sessão...',
+              }) : ''}
 
               <!-- Visual Chord & TAB Riff Cards (Flex-Wrap — Zero Overlap!) -->
               <div class="composer-chords-grid" data-sec-grid="${sIdx}">
@@ -989,13 +1861,31 @@ export const ModComposer = {
               <div class="sec-notes-row">
                 <input type="text" class="input-control input-sm sec-notes-input" data-sidx="${sIdx}" aria-label="Notas de arranjo da sessão ${escapeHtml(sec.type)}" placeholder="Notas de arranjo, levada ou dicas de solo (${escapeHtml(scRootName)} ${escapeHtml(sc.name)})..." value="${escapeHtml(sec.notes || '')}">
               </div>
+              ` : ''}
             </section>
           `;
         }).join('')}
       </div>
 
       <!-- Horizontal Stage / Focus Mode Overlay -->
-      ${this.state.stageMode ? `
+      ${this.state.stageMode ? (() => {
+        const hasLyrics = Boolean(String(song.lyrics || '').trim());
+        const sheetTimeline = hasLyrics ? buildChordSheetTimeline(song.lyrics, tuning) : null;
+        const hasPlayableLyrics = Boolean(sheetTimeline && sheetTimeline.events.length > 0);
+        const sheetMeta = sheetTimeline?.meta || { capo: 0, capoLabel: null, tone: null };
+        const showLyricsPane = hasLyrics && this.state.stageViewTab !== 'chords';
+        const showSectionsPane = !hasLyrics || this.state.stageViewTab !== 'lyrics';
+        const isSplitAll = showLyricsPane && showSectionsPane;
+        const primaryPlaysCifra = hasPlayableLyrics && (showLyricsPane || song.sections.every((s) => !(s.chords || []).length));
+        const primaryIdleLabel = primaryPlaysCifra ? 'Tocar Cifra' : 'Tocar Música';
+        const previewEvIdx = this.state.activeLyricsEventIdx >= 0 ? this.state.activeLyricsEventIdx : 0;
+        const hudEv = hasPlayableLyrics ? (sheetTimeline.events[previewEvIdx] || sheetTimeline.events[0]) : null;
+        const hudNextEv = hasPlayableLyrics ? (sheetTimeline.events[previewEvIdx + 1] || null) : null;
+        const hudChordVoicing = hudEv && hudEv.kind === 'chord' && hudEv.parsed
+          ? this.getLyricsChordVoicing(song, hudEv.symbol, tuning).voicing
+          : null;
+
+        return `
         <div class="stage-overlay" id="comp-stage-overlay" role="dialog" aria-modal="true" aria-label="Modo Palco — ${escapeHtml(song.title)}">
           <div class="stage-header">
             <div>
@@ -1006,15 +1896,100 @@ export const ModComposer = {
                 <span class="beat-dot ${this.state.activeBeat === 2 ? 'on' : ''}">3</span>
                 <span class="beat-dot ${this.state.activeBeat === 3 ? 'on' : ''}">4</span>
                 <span id="stage-comp-bpm-label" class="mono-text muted-text" style="margin-left:10px;">${effBpm} BPM</span>
+                ${sheetMeta.capo > 0 ? `<span class="badge badge-info" style="margin-left:8px;">Capotraste: ${escapeHtml(sheetMeta.capoLabel || `${sheetMeta.capo}ª casa`)}</span>` : ''}
               </div>
             </div>
             <div class="action-bar stable-actions">
-              <button type="button" id="stage-comp-play" class="btn btn-primary btn-play-toggle">${icon(this.state.isPlaying ? 'stop' : 'play', 14)}<span>${this.state.isPlaying ? 'Parar' : 'Tocar Música'}</span></button>
+              ${hasLyrics ? `
+                <div class="pill-group" role="group" aria-label="Visualização do Modo Palco">
+                  <button type="button" class="pill-btn pill-xs ${this.state.stageViewTab === 'lyrics' ? 'active' : ''}" data-stage-tab="lyrics">Letra &amp; Cifra</button>
+                  <button type="button" class="pill-btn pill-xs ${this.state.stageViewTab === 'chords' ? 'active' : ''}" data-stage-tab="chords">Acordes</button>
+                  <button type="button" class="pill-btn pill-xs ${this.state.stageViewTab === 'all' ? 'active' : ''}" data-stage-tab="all">Tudo</button>
+                </div>
+                <button type="button" id="stage-lyrics-font-down" class="btn btn-ghost btn-xs" title="Diminuir fonte da letra">A-</button>
+                <button type="button" id="stage-lyrics-font-up" class="btn btn-ghost btn-xs" title="Aumentar fonte da letra">A+</button>
+                ${showLyricsPane && hudEv ? `
+                  <button type="button" id="stage-toggle-hud" class="btn ${this.state.stageShowHud ? 'btn-accent-active' : 'btn-ghost'} btn-xs" aria-pressed="${this.state.stageShowHud ? 'true' : 'false'}" title="Mostrar ou esconder painel de acorde atual e teleprompter">
+                    ${icon('layers', 12)} <span>${this.state.stageShowHud ? 'Ocultar Painel' : 'Mostrar Painel'}</span>
+                  </button>
+                ` : ''}
+              ` : ''}
+              <button type="button" id="stage-comp-play" class="btn btn-primary btn-play-toggle" data-idle-label="${escapeHtml(primaryIdleLabel)}">${icon(this.state.isPlaying ? 'stop' : 'play', 14)}<span>${this.state.isPlaying ? 'Parar' : primaryIdleLabel}</span></button>
               <button type="button" id="stage-comp-close" class="btn btn-ghost">${icon('minimize', 15)} Sair do Palco</button>
             </div>
           </div>
 
-          <div class="stage-sections-wrap">
+          <div class="stage-content-layout ${isSplitAll ? 'is-split-all' : ''}">
+          ${showLyricsPane ? `
+            <div class="stage-lyrics-block">
+              <div class="stage-sec-title" style="justify-content:space-between;">
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                  <span class="sec-badge">Letra &amp; Cifra</span>
+                  ${hasPlayableLyrics ? `<span class="badge badge-muted mono-text">${sheetTimeline.events.length} eventos</span>` : ''}
+                  <span class="muted-text small">Clique em qualquer acorde para ouvir ou saltar durante a execução</span>
+                </div>
+                ${hasPlayableLyrics ? `
+                  <button type="button" id="stage-cifra-play" class="btn ${this.state.playingLyrics ? 'btn-gold-active' : 'btn-secondary'} btn-xs">
+                    ${icon(this.state.playingLyrics ? 'stop' : 'play', 12)}<span>${this.state.playingLyrics ? 'Parar Cifra' : 'Tocar Cifra'}</span>
+                  </button>
+                ` : ''}
+              </div>
+
+              ${hudEv ? `
+                <div class="stage-cifra-hud" id="stage-cifra-hud" aria-live="polite" ${this.state.stageShowHud ? '' : 'hidden'}>
+                  <div class="stage-hud-now">
+                    <div class="stage-hud-meta">
+                      <span class="badge badge-info" id="stage-hud-section">${hudEv.sectionLabel ? `[${escapeHtml(hudEv.sectionLabel)}]` : 'Cifra'}</span>
+                      <span class="muted-text small">Nota / Acorde Atual</span>
+                    </div>
+                    <div class="stage-hud-chord-row">
+                      <strong class="stage-hud-chord" id="stage-hud-chord">${hudEv.kind === 'tab' ? `TAB · ${escapeHtml(hudEv.title || 'Solo')}` : escapeHtml(hudEv.symbol)}</strong>
+                      <div class="stage-hud-diagram" id="stage-hud-diagram">
+                        ${hudEv.kind === 'chord'
+                          ? (hudChordVoicing ? renderVerticalChordSVG(hudChordVoicing, { compact: true }) : `<span class="badge badge-gold">${escapeHtml(hudEv.symbol)}</span>`)
+                          : `<div class="stage-hud-tab-pill"><span class="badge badge-info">TAB</span><span class="small muted-text">${escapeHtml(hudEv.contextChords?.join(' · ') || 'Solo')}</span></div>`}
+                      </div>
+                    </div>
+                    <div class="stage-hud-progress" aria-hidden="true">
+                      <div class="stage-hud-progress-fill" id="stage-hud-progress-fill"></div>
+                    </div>
+                  </div>
+
+                  <div class="stage-hud-teleprompter">
+                    <span class="field-label" style="margin:0 0 6px;">Letra para cantar</span>
+                    <div class="stage-hud-lyric-now" id="stage-hud-lyric-now">
+                      ${hudEv.kind === 'tab'
+                        ? `<span class="hud-lyric-inst">${escapeHtml(hudEv.lyricLine || 'Solo / Tablatura')}</span>`
+                        : (hudEv.lyricLine
+                          ? `${hudEv.leadLyrics ? `<div class="hud-lyric-lead">${escapeHtml(hudEv.leadLyrics)}</div>` : ''}<div class="hud-lyric-main">${escapeHtml(hudEv.lyricBefore)}<mark class="hud-lyric-active">${escapeHtml(hudEv.lyricActive || hudEv.lyricLine)}</mark>${escapeHtml(hudEv.lyricAfter)}</div>`
+                          : `<span class="hud-lyric-inst">Instrumental${hudEv.sectionLabel ? ` · ${escapeHtml(hudEv.sectionLabel)}` : ''}</span>`)}
+                    </div>
+                    <div class="stage-hud-lyric-next" id="stage-hud-lyric-next" ${hudEv.nextLyricLine ? '' : 'hidden'}>
+                      ${hudEv.nextLyricLine ? `A seguir: ${escapeHtml(hudEv.nextLyricLine)}` : ''}
+                    </div>
+                  </div>
+
+                  <div class="stage-hud-next">
+                    <span class="field-label" style="margin:0 0 4px;">Próximo</span>
+                    <strong class="stage-hud-next-chord" id="stage-hud-next-chord">${hudNextEv ? escapeHtml(hudNextEv.kind === 'tab' ? `TAB (${hudNextEv.title || 'Solo'})` : hudNextEv.symbol) : 'Fim'}</strong>
+                  </div>
+                </div>
+              ` : ''}
+
+              <div class="stage-lyrics-sheet-scroll">
+                ${renderChordSheetHTML(song.lyrics, {
+                  interactive: true,
+                  fontSize: this.state.lyricsFontSize + 2,
+                  stageSync: true,
+                  activeEventIdx: this.state.activeLyricsEventIdx,
+                  activeTabCol: this.state.activeLyricsTabCol,
+                  tuning,
+                })}
+              </div>
+            </div>
+          ` : ''}
+
+          <div class="stage-sections-wrap" ${showSectionsPane ? '' : 'hidden'}>
             ${song.sections.map((sec, sIdx) => {
               const reps = this.getSectionRepeats(sec);
               return `
@@ -1049,7 +2024,7 @@ export const ModComposer = {
                         const chKey = `${sIdx}:${cIdx}`;
                         const activeCol = this.state.activeChordKey === chKey ? this.state.activeTabCol : -1;
                         return `
-                          <div class="stage-tab-row ${this.state.activeChordKey === chKey ? 'playing' : ''}" data-ch-key="${chKey}">
+                          <div class="stage-tab-row ${this.state.activeChordKey === chKey ? 'playing' : ''}" data-ch-key="${chKey}" data-tab-title="${escapeHtml(ch.title || 'Tab')}">
                             <div class="stage-tab-row-head">
                               <span class="badge badge-info">TAB</span>
                               <strong class="stage-tab-row-title">${escapeHtml(ch.title || 'Tab')}</strong>
@@ -1069,7 +2044,7 @@ export const ModComposer = {
                             const activeStep = this.state.activeChordKey === chKey ? this.state.activeStep : -1;
                             const beatLabel = Number.isInteger(steps.length / 2) ? `${steps.length / 2}t` : `${(steps.length / 2).toFixed(1)}t`;
                             return `
-                              <div class="stage-chord-card ${this.state.activeChordKey === chKey ? 'playing' : ''}" data-ch-key="${chKey}">
+                              <div class="stage-chord-card ${this.state.activeChordKey === chKey ? 'playing' : ''}" data-ch-key="${chKey}" data-chord-sym="${escapeHtml(name)}">
                                 <div class="stage-chord-head"><strong class="stage-chord-title-sweep">${escapeHtml(name)}</strong><span class="badge badge-muted">${beatLabel}</span></div>
                                 ${voicing ? renderVerticalChordSVG(voicing, { compact: false }) : ''}
                                 <div class="small muted-text" style="margin-bottom:6px;">${escapeHtml(voicing?.label || '')}</div>
@@ -1085,8 +2060,11 @@ export const ModComposer = {
               `;
             }).join('')}
           </div>
+          </div>
+          <div id="stage-cs-hover-popover" class="cs-hover-popover" role="tooltip" hidden></div>
         </div>
-      ` : ''}
+        `;
+      })() : ''}
     `;
 
     this.bindEvents(container, app, song, tuning);
@@ -1116,7 +2094,11 @@ export const ModComposer = {
         this.markUnsaved(container);
       },
       onCadenceChange: (cadId) => {
-        this.state.momentaryCadenceId = cadId;
+        song.cadenceId = cadId;
+        delete song.customCadenceSteps;
+        this.state.momentaryCadenceId = null;
+        song.updatedAt = Date.now();
+        this.save();
         if (this.state.isPlaying) this.stopPlayback(container);
         this.render(container, app);
       },
@@ -1127,6 +2109,8 @@ export const ModComposer = {
       this.state.momentaryBpm = null;
       this.state.editingKey = null;
       this.state.editingTabKey = null;
+      this.state.editingGlobalCadence = false;
+      this.state.editingSectionCadenceId = null;
       this.state.activeChordKey = null;
       this.state.hasUnsavedChanges = false;
     };
@@ -1172,7 +2156,10 @@ export const ModComposer = {
       });
       if (!ok) return;
       this.state.momentaryChordSteps = {};
+      if (song.customCadenceSteps) delete song.customCadenceSteps;
       song.sections.forEach((sec) => {
+        if (sec.cadenceId) delete sec.cadenceId;
+        if (sec.customSteps) delete sec.customSteps;
         (sec.chords || []).forEach((ch) => {
           if (ch && ch.kind !== 'tab' && ch.customSteps) {
             delete ch.customSteps;
@@ -1180,6 +2167,9 @@ export const ModComposer = {
           }
         });
       });
+      if (song.lyricsSectionCadences) song.lyricsSectionCadences = {};
+      if (song.lyricsChordCadences) song.lyricsChordCadences = {};
+      if (song.lyricsEventCadences) song.lyricsEventCadences = {};
       song.updatedAt = Date.now();
       this.save();
       app.toast('Batidas customizadas restauradas.');
@@ -1215,18 +2205,43 @@ export const ModComposer = {
       this.render(container, app);
     });
 
-    container.querySelectorAll('[data-add-sec]').forEach((btn) => {
+    const addCustomSection = () => {
+      const inp = container.querySelector('#comp-new-sec-name');
+      const rawName = String(inp?.value || '').trim();
+      const secName = rawName || `Sessão ${song.sections.length + 1}`;
+      song.sections.push({
+        id: `sec_${Date.now()}`,
+        type: secName,
+        repeats: 1,
+        scaleId: 'major',
+        scaleRootPc: song.keyPc,
+        chords: [],
+        notes: '',
+      });
+      song.updatedAt = Date.now();
+      this.save();
+      this.render(container, app);
+    };
+    container.querySelector('#comp-add-sec-btn')?.addEventListener('click', addCustomSection);
+    container.querySelector('#comp-new-sec-name')?.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        addCustomSection();
+      }
+    });
+
+    container.querySelectorAll('.sec-collapse-btn').forEach((btn) => {
       btn.addEventListener('click', () => {
-        song.sections.push({
-          id: `sec_${Date.now()}`,
-          type: btn.dataset.addSec,
-          repeats: 1,
-          scaleId: 'major',
-          scaleRootPc: song.keyPc,
-          chords: [],
-          notes: '',
-        });
-        this.save();
+        const secId = btn.dataset.secId;
+        if (!secId) return;
+        if (!this.state.collapsedSectionIds || typeof this.state.collapsedSectionIds !== 'object') {
+          this.state.collapsedSectionIds = {};
+        }
+        if (this.state.collapsedSectionIds[secId]) {
+          delete this.state.collapsedSectionIds[secId];
+        } else {
+          this.state.collapsedSectionIds[secId] = true;
+        }
         this.render(container, app);
       });
     });
@@ -1241,9 +2256,190 @@ export const ModComposer = {
       });
     });
 
-    container.querySelectorAll('.sec-type-sel').forEach((sel) => {
-      sel.addEventListener('change', (e) => { song.sections[Number(sel.dataset.sidx)].type = e.target.value; this.save(); this.render(container, app); });
+    container.querySelectorAll('.sec-name-input').forEach((inp) => {
+      inp.addEventListener('input', () => this.markUnsaved(container));
+      inp.addEventListener('change', (e) => {
+        const sIdx = Number(inp.dataset.sidx);
+        if (!song.sections[sIdx]) return;
+        const clean = String(e.target.value || '').trim() || `Sessão ${sIdx + 1}`;
+        song.sections[sIdx].type = clean;
+        song.updatedAt = Date.now();
+        this.state.hasUnsavedChanges = false;
+        this.save();
+        this.render(container, app);
+      });
     });
+    container.querySelectorAll('.sec-cadence-sel').forEach((sel) => {
+      sel.addEventListener('change', (e) => {
+        const sIdx = Number(sel.dataset.sidx);
+        const val = e.target.value || '';
+        if (val === '__custom__') return;
+        const sec = song.sections[sIdx];
+        if (sec) {
+          delete sec.customSteps;
+          if (val) {
+            sec.cadenceId = val;
+            if (song.lyricsSectionCadences && Object.prototype.hasOwnProperty.call(song.lyricsSectionCadences, sec.type)) {
+              song.lyricsSectionCadences[sec.type] = val;
+            }
+          } else {
+            delete sec.cadenceId;
+            if (song.lyricsSectionCadences) delete song.lyricsSectionCadences[sec.type];
+          }
+          song.updatedAt = Date.now();
+          this.save();
+          this.render(container, app);
+        }
+      });
+    });
+
+    // Toggle Global Cadence Editor
+    container.querySelector('#comp-edit-global-cadence')?.addEventListener('click', () => {
+      this.state.editingGlobalCadence = !this.state.editingGlobalCadence;
+      this.render(container, app);
+    });
+
+    // Toggle Per-Section Cadence Editor
+    container.querySelectorAll('.sec-edit-cadence').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const secId = btn.dataset.secId;
+        if (!secId) return;
+        this.state.editingKey = null;
+        this.state.editingTabKey = null;
+        this.state.editingSectionCadenceId = this.state.editingSectionCadenceId === secId ? null : secId;
+        this.render(container, app);
+      });
+    });
+
+    // Helper to bind inline Global & Section Cadence Editors
+    const bindInlineCadenceEditor = (editorEl, { getSteps, onSaveSteps, onReset, onClose, getPreviewMidis }) => {
+      if (!editorEl) return;
+      editorEl.querySelectorAll('[data-ce-step]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const stepIdx = Number(btn.dataset.ceStep);
+          const cur = getSteps().slice();
+          cur[stepIdx] = cycleStroke(cur[stepIdx]);
+          onSaveSteps(cur);
+        });
+      });
+      editorEl.querySelectorAll('.ce-steps-adj').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const delta = Number(btn.dataset.delta);
+          const cur = getSteps();
+          onSaveSteps(resizeCadenceSteps(cur, cur.length + delta));
+        });
+      });
+      editorEl.querySelector('.ce-preset-sel')?.addEventListener('change', (e) => {
+        if (!e.target.value) return;
+        const curLen = getSteps().length;
+        const preset = getPresetSteps(e.target.value);
+        onSaveSteps(curLen !== 8 ? resizeCadenceSteps(preset, curLen) : preset);
+      });
+      const syncBpmLocal = (val) => {
+        const num = Number(val);
+        const clean = Number.isFinite(num) ? Math.max(40, Math.min(220, Math.round(num))) : 100;
+        song.bpm = clean;
+        this.state.momentaryBpm = null;
+        song.updatedAt = Date.now();
+        this.save();
+        syncAllBpmInputs(clean);
+      };
+      editorEl.querySelector('.ce-bpm-range')?.addEventListener('input', (e) => syncBpmLocal(e.target.value));
+      editorEl.querySelector('.ce-bpm-num')?.addEventListener('change', (e) => syncBpmLocal(e.target.value));
+      editorEl.querySelector('.ce-preview')?.addEventListener('click', () => {
+        const midis = getPreviewMidis();
+        if (!midis || !midis.length) return;
+        if (this.state.isPlaying) this.stopPlayback(container);
+        AudioEngine.playChordWithCadence(midis, {
+          bpm: this.getEffectiveBpm(song),
+          customSteps: getSteps(),
+          loop: false,
+          onBeatStep: (si) => {
+            editorEl.querySelectorAll('.strum-edit-btn').forEach((b) => b.classList.toggle('is-now', Number(b.dataset.ceStep) === si));
+          },
+          onEnd: () => {
+            editorEl.querySelectorAll('.strum-edit-btn').forEach((b) => b.classList.remove('is-now'));
+          },
+        });
+      });
+      editorEl.querySelector('.ce-replicate')?.addEventListener('click', () => {
+        if (onReset) onReset();
+      });
+      editorEl.querySelector('.ce-close')?.addEventListener('click', () => {
+        if (onClose) onClose();
+      });
+    };
+
+    const getSampleChordMidis = (sec = null) => {
+      const targetSec = sec || song.sections.find((s) => (s.chords || []).some((c) => c && c.kind !== 'tab'));
+      const firstChord = targetSec?.chords?.find((c) => c && c.kind !== 'tab');
+      if (firstChord) {
+        const { voicing } = this.getChordShape(firstChord, tuning);
+        if (voicing) return voicing.stringNotes.filter((n) => !n.muted).map((n) => n.midi);
+        return Theory.getChordType(firstChord.type).intervals.map((iv) => 48 + firstChord.rootPc + iv);
+      }
+      const keyPool = ChordEngine.getVoicings(safePc(song.keyPc, 0), 'maj', tuning);
+      if (keyPool[0]) return keyPool[0].stringNotes.filter((n) => !n.muted).map((n) => n.midi);
+      return [48, 52, 55, 60, 64];
+    };
+
+    // Bind Global Cadence Editor if open
+    if (this.state.editingGlobalCadence) {
+      bindInlineCadenceEditor(container.querySelector('#comp-global-cadence-editor'), {
+        getSteps: () => this.getGlobalCadenceSteps(song),
+        onSaveSteps: (nextSteps) => {
+          song.customCadenceSteps = nextSteps.slice();
+          song.updatedAt = Date.now();
+          this.save();
+          this.render(container, app);
+        },
+        onReset: () => {
+          delete song.customCadenceSteps;
+          song.updatedAt = Date.now();
+          this.save();
+          this.render(container, app);
+        },
+        onClose: () => {
+          this.state.editingGlobalCadence = false;
+          this.render(container, app);
+        },
+        getPreviewMidis: () => getSampleChordMidis(null),
+      });
+    }
+
+    // Bind Per-Section Cadence Editor if open
+    if (this.state.editingSectionCadenceId) {
+      const sIdx = song.sections.findIndex((s) => s.id === this.state.editingSectionCadenceId);
+      const sec = sIdx >= 0 ? song.sections[sIdx] : null;
+      if (sec) {
+        bindInlineCadenceEditor(container.querySelector(`#comp-sec-cadence-editor-${sIdx}`), {
+          getSteps: () => this.getSectionCadenceSteps(song, sec),
+          onSaveSteps: (nextSteps) => {
+            sec.customSteps = nextSteps.slice();
+            delete sec.cadenceId;
+            if (song.lyricsSectionCadences && Object.prototype.hasOwnProperty.call(song.lyricsSectionCadences, sec.type)) {
+              song.lyricsSectionCadences[sec.type] = nextSteps.slice();
+            }
+            song.updatedAt = Date.now();
+            this.save();
+            this.render(container, app);
+          },
+          onReset: () => {
+            delete sec.customSteps;
+            delete sec.cadenceId;
+            if (song.lyricsSectionCadences) delete song.lyricsSectionCadences[sec.type];
+            song.updatedAt = Date.now();
+            this.save();
+            this.render(container, app);
+          },
+          onClose: () => {
+            this.state.editingSectionCadenceId = null;
+            this.render(container, app);
+          },
+          getPreviewMidis: () => getSampleChordMidis(sec),
+        });
+      }
+    }
     container.querySelectorAll('.sec-scale-root').forEach((sel) => {
       sel.addEventListener('change', (e) => {
         const sIdx = Number(sel.dataset.sidx);
@@ -1284,6 +2480,7 @@ export const ModComposer = {
         this.clearSectionMomentarySteps(sec.id);
         if (this.state.editingKey?.secId === sec.id) this.state.editingKey = null;
         if (this.state.editingTabKey?.secId === sec.id) this.state.editingTabKey = null;
+        if (this.state.editingSectionCadenceId === sec.id) this.state.editingSectionCadenceId = null;
         song.sections.splice(sIdx, 1);
         song.updatedAt = Date.now();
         this.save();
@@ -1391,8 +2588,9 @@ export const ModComposer = {
         }
         sec.chords.push(cloned);
         const newIdx = sec.chords.length - 1;
-        if (clip.customSteps) {
-          this.state.momentaryChordSteps[`${secId}:${newIdx}`] = clip.customSteps.slice();
+        if (clip.customSteps && cloned.kind !== 'tab') {
+          cloned.customSteps = clip.customSteps.slice();
+          cloned.beats = Math.max(1, clip.customSteps.length / 2);
         }
         if (clip.mode === 'cut') {
           this.state.itemClipboard = null;
@@ -1597,8 +2795,7 @@ export const ModComposer = {
             const stepIdx = Number(btn.dataset.ceStep);
             const cur = this.getStepsForComposerChord(secId, cIdx).slice();
             cur[stepIdx] = cycleStroke(cur[stepIdx]);
-            this.state.momentaryChordSteps[`${secId}:${cIdx}`] = cur;
-            this.state.hasUnsavedChanges = true;
+            this.persistComposerChordSteps(song, secId, cIdx, cur);
             this.render(container, app);
           });
         });
@@ -1607,8 +2804,7 @@ export const ModComposer = {
           btn.addEventListener('click', () => {
             const delta = Number(btn.dataset.delta);
             const cur = this.getStepsForComposerChord(secId, cIdx);
-            this.state.momentaryChordSteps[`${secId}:${cIdx}`] = resizeCadenceSteps(cur, cur.length + delta);
-            this.state.hasUnsavedChanges = true;
+            this.persistComposerChordSteps(song, secId, cIdx, resizeCadenceSteps(cur, cur.length + delta));
             this.render(container, app);
           });
         });
@@ -1617,17 +2813,19 @@ export const ModComposer = {
           if (!e.target.value) return;
           const curLen = this.getStepsForComposerChord(secId, cIdx).length;
           const preset = getPresetSteps(e.target.value);
-          this.state.momentaryChordSteps[`${secId}:${cIdx}`] = curLen !== 8 ? resizeCadenceSteps(preset, curLen) : preset;
-          this.state.hasUnsavedChanges = true;
+          const nextSteps = curLen !== 8 ? resizeCadenceSteps(preset, curLen) : preset;
+          this.persistComposerChordSteps(song, secId, cIdx, nextSteps);
           this.render(container, app);
         });
 
         const syncBpm = (val) => {
           const num = Number(val);
           const clean = Number.isFinite(num) ? Math.max(40, Math.min(220, Math.round(num))) : 100;
-          this.state.momentaryBpm = clean;
+          song.bpm = clean;
+          this.state.momentaryBpm = null;
+          song.updatedAt = Date.now();
+          this.save();
           syncAllBpmInputs(clean);
-          this.markUnsaved(container);
         };
         editor.querySelector('.ce-bpm-range')?.addEventListener('input', (e) => syncBpm(e.target.value));
         editor.querySelector('.ce-bpm-num')?.addEventListener('change', (e) => syncBpm(e.target.value));
@@ -1655,14 +2853,16 @@ export const ModComposer = {
           const src = this.getStepsForComposerChord(secId, cIdx).slice();
           const currentSec = song.sections[sIdx];
           if (currentSec) {
-            currentSec.chords.forEach((item, idx) => {
+            currentSec.chords.forEach((item) => {
               if (item && item.kind !== 'tab') {
-                this.state.momentaryChordSteps[`${currentSec.id}:${idx}`] = src.slice();
+                item.customSteps = src.slice();
+                item.beats = Math.max(1, src.length / 2);
               }
             });
-            app.toast(`Cadência replicada para todos os acordes de ${currentSec.type}!`);
+            this.clearSectionMomentarySteps(currentSec.id);
+            song.updatedAt = Date.now();
+            this.save();
           }
-          this.state.hasUnsavedChanges = true;
           this.render(container, app);
         });
 
@@ -2619,19 +3819,806 @@ export const ModComposer = {
         return;
       }
       const entries = this.buildEntriesForSections(song.sections.map((sec, sIdx) => ({ sec, sIdx })));
-      if (!entries.length) return app.toast('Adicione acordes ou tabs à música primeiro.');
-      this.playTimeline(container, song, entries, null);
+      if (entries.length) {
+        this.playTimeline(container, song, entries, null);
+        return;
+      }
+      if (String(song.lyrics || '').trim()) {
+        this.playLyricsSheet(container, app, song, tuning, 0);
+        return;
+      }
+      app.toast('Adicione acordes, tabs ou uma cifra à música primeiro.');
     };
+
+    const togglePlayLyrics = () => {
+      if (this.state.isPlaying && this.state.playingLyrics) {
+        this.stopPlayback(container);
+        return;
+      }
+      this.playLyricsSheet(container, app, song, tuning, 0);
+    };
+
     container.querySelector('#comp-play-song')?.addEventListener('click', togglePlayFull);
-    container.querySelector('#stage-comp-play')?.addEventListener('click', togglePlayFull);
+    container.querySelector('#stage-cifra-play')?.addEventListener('click', togglePlayLyrics);
+    container.querySelector('#stage-comp-play')?.addEventListener('click', () => {
+      if (this.state.isPlaying) {
+        this.stopPlayback(container);
+        return;
+      }
+      const hasLyrics = Boolean(String(song.lyrics || '').trim());
+      const hasSectionItems = song.sections.some((s) => (s.chords || []).length > 0);
+      if (hasLyrics && (this.state.stageViewTab !== 'chords' || !hasSectionItems)) {
+        this.playLyricsSheet(container, app, song, tuning, 0);
+      } else {
+        togglePlayFull();
+      }
+    });
 
     const closeStage = () => {
       this.state.stageMode = false;
       this.render(container, app);
     };
 
+    // --- Bind Cifra Club-Style Lyrics & Chords Editor / Viewer ---
+    const sheetCapo = () => extractSheetMetadata(song.lyrics || '').capo || 0;
+
+    const bindInsertBarButtons = (barEl) => {
+      if (!barEl) return;
+      barEl.querySelectorAll('.cs-insert-chord').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const chName = btn.dataset.insChord || '';
+          if (chName) insertAtLyricsCursor(`${chName}  `);
+        });
+      });
+      barEl.querySelectorAll('.cs-insert-tag').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const tagText = btn.dataset.insText || '';
+          if (tagText) insertAtLyricsCursor(tagText);
+        });
+      });
+    };
+
+    const refreshDictInPlace = () => {
+      const dictEl = container.querySelector('#comp-lyrics-dict');
+      if (!dictEl) return;
+      dictEl.innerHTML = this.renderLyricsDictionaryHTML(song, song.lyrics || '', tuning);
+      bindClickableSheetChords(dictEl, false);
+    };
+
+    const syncPreviewCadenceMarkers = () => {
+      const previewEl = container.querySelector('#comp-lyrics-preview');
+      if (!previewEl) return;
+      const { customSectionLabels, customChordSyms, customOccKeys } = this.getLyricsCadenceSets(song);
+      previewEl.querySelectorAll('.cs-section[data-cs-section]').forEach((el) => {
+        el.classList.toggle('has-custom-cadence', customSectionLabels.has(el.dataset.csSection || ''));
+      });
+      previewEl.querySelectorAll('.cs-chord[data-cs-chord]').forEach((el) => {
+        const occ = el.dataset.csOccKey || '';
+        const sym = el.dataset.csChord || '';
+        el.classList.toggle('has-custom-cadence', Boolean((occ && customOccKeys.has(occ)) || customChordSyms.has(sym)));
+      });
+    };
+
+    const bindChordHoverPopover = (sheetContainer, popoverEl, { interactiveStrum = false } = {}) => {
+      if (!sheetContainer || !popoverEl) return;
+      let activeKey = null;
+      let activeContext = null;
+      let closeTimer = null;
+      let pointerInPopover = false;
+
+      const clearCloseTimer = () => {
+        if (closeTimer) {
+          clearTimeout(closeTimer);
+          closeTimer = null;
+        }
+      };
+
+      const hidePopover = () => {
+        clearCloseTimer();
+        activeKey = null;
+        activeContext = null;
+        pointerInPopover = false;
+        popoverEl.hidden = true;
+        popoverEl.classList.remove('is-interactive', 'is-strum-popover');
+      };
+
+      const scheduleHide = (delay = 240) => {
+        clearCloseTimer();
+        closeTimer = setTimeout(() => {
+          const focusedEl = typeof document !== 'undefined' ? document.activeElement : null;
+          if (pointerInPopover || (focusedEl && popoverEl.contains(focusedEl) && focusedEl.tagName === 'SELECT')) {
+            return;
+          }
+          hidePopover();
+        }, delay);
+      };
+
+      const positionPopover = (targetEl, isWide = false) => {
+        if (!targetEl || typeof targetEl.getBoundingClientRect !== 'function') return;
+        const rect = targetEl.getBoundingClientRect();
+        const measured = typeof popoverEl.getBoundingClientRect === 'function' ? popoverEl.getBoundingClientRect() : null;
+        const popW = (measured && measured.width > 60) ? measured.width : (isWide ? 360 : 196);
+        const popH = (measured && measured.height > 60) ? measured.height : (isWide ? 320 : 258);
+        const vw = window.innerWidth || 1280;
+        const vh = window.innerHeight || 800;
+        let left = rect.left + rect.width / 2 - popW / 2;
+        left = Math.max(12, Math.min(vw - popW - 12, left));
+        const gap = isWide ? 6 : 10;
+        let top = rect.bottom + gap;
+        if (top + popH > vh - 12 && rect.top - popH - gap >= 12) {
+          top = rect.top - popH - gap;
+        } else if (top + popH > vh - 12) {
+          top = Math.max(12, vh - popH - 12);
+        }
+        popoverEl.style.left = `${Math.round(left)}px`;
+        popoverEl.style.top = `${Math.round(Math.max(12, top))}px`;
+      };
+
+      const buildStrumControlsHTML = (steps, { canReset = false, resetLabel = 'Herdar', testLabel = 'Testar', extraBtnHtml = '' } = {}) => {
+        const len = steps.length;
+        const sig = steps.join(',');
+        const matchedPreset = CHORD_CADENCES.find((c) => c.steps.join(',') === sig);
+        return `
+          <div class="csp-strum-controls">
+            <div class="csp-row">
+              <select class="select-control select-xs csp-preset-sel" aria-label="Preset de batida">
+                <option value="">${matchedPreset ? `Preset: ${escapeHtml(matchedPreset.label)}` : 'Aplicar preset...'}</option>
+                ${CHORD_CADENCES.map((c) => `<option value="${escapeHtml(c.id)}" ${matchedPreset?.id === c.id ? 'selected' : ''}>${escapeHtml(c.label)}</option>`).join('')}
+              </select>
+              <div class="ce-steps-stepper csp-stepper">
+                <button type="button" class="btn btn-ghost btn-xs csp-steps-adj" data-delta="-2" ${len <= 2 ? 'disabled' : ''} title="Remover 2 batidas">-2</button>
+                <button type="button" class="btn btn-ghost btn-xs csp-steps-adj" data-delta="-1" ${len <= 2 ? 'disabled' : ''} title="Remover 1 batida">-1</button>
+                <span class="badge badge-gold mono-text csp-steps-badge">${formatStepsSummary(steps)}</span>
+                <button type="button" class="btn btn-ghost btn-xs csp-steps-adj" data-delta="1" ${len >= 16 ? 'disabled' : ''} title="Adicionar 1 batida">+1</button>
+                <button type="button" class="btn btn-ghost btn-xs csp-steps-adj" data-delta="2" ${len >= 16 ? 'disabled' : ''} title="Adicionar 2 batidas">+2</button>
+              </div>
+            </div>
+            <div class="csp-strum-grid" style="--ms-cols:${Math.min(8, Math.max(2, len))}">
+              ${steps.map((code, i) => `
+                <button type="button" class="strum-edit-btn csp-step-btn ${code === '-' ? 'is-rest' : ''}" data-csp-step="${i}" title="Clique para alternar batida no tempo ${getBeatLabel(i)}">
+                  <span class="strum-beat">${getBeatLabel(i)}</span>
+                  ${strokeDisplayHTML(code)}
+                  <span class="strum-code-lbl">${escapeHtml(STEP_STROKES.find((s) => s.code === code)?.label || 'Pausa')}</span>
+                </button>
+              `).join('')}
+            </div>
+            <div class="csp-actions">
+              <button type="button" class="btn btn-primary btn-xs csp-test-btn">${icon('play', 11)} ${escapeHtml(testLabel)}</button>
+              ${extraBtnHtml}
+              ${canReset ? `<button type="button" class="btn btn-ghost btn-xs csp-reset-btn">${icon('rotateCcw', 11)} ${escapeHtml(resetLabel)}</button>` : ''}
+            </div>
+          </div>
+        `;
+      };
+
+      const playStrumPreview = (midis, steps) => {
+        AudioEngine.stopSequence();
+        AudioEngine.playProgression([{ midis, customSteps: steps }], {
+          bpm: this.getEffectiveBpm(song),
+          loop: false,
+          onBeatStep: (_idx, stepIdx) => {
+            popoverEl.querySelectorAll('.csp-step-btn').forEach((b) => {
+              b.classList.toggle('is-now', Number(b.dataset.cspStep) === stepIdx);
+            });
+          },
+          onEnd: () => {
+            popoverEl.querySelectorAll('.csp-step-btn.is-now').forEach((b) => b.classList.remove('is-now'));
+          },
+        });
+      };
+
+      const renderInteractivePopover = (ctx) => {
+        activeContext = ctx;
+        popoverEl.classList.add('is-interactive', 'is-strum-popover');
+
+        if (ctx.kind === 'section') {
+          const { sectionLabel } = ctx;
+          const meta = this.getCadenceMetaForLyricsSection(song, sectionLabel);
+          const steps = meta.steps;
+
+          popoverEl.innerHTML = `
+            <div class="csp-head">
+              <div class="csp-title-wrap">
+                <span class="badge badge-info">[${escapeHtml(sectionLabel)}]</span>
+                <span class="muted-text small">${escapeHtml(meta.sourceLabel)}</span>
+              </div>
+              <button type="button" class="btn btn-ghost btn-icon-xs csp-close-btn" aria-label="Fechar">${icon('close', 12)}</button>
+            </div>
+            <p class="csp-hint muted-text small">Defina o número de batidas e clique nos tempos para mudar o modo de batida desta sessão:</p>
+            ${buildStrumControlsHTML(steps, {
+              canReset: meta.isCustom,
+              resetLabel: 'Usar Global',
+              testLabel: 'Testar Levada',
+            })}
+          `;
+
+          const saveSectionSteps = (nextSteps) => {
+            if (!song.lyricsSectionCadences || typeof song.lyricsSectionCadences !== 'object') {
+              song.lyricsSectionCadences = {};
+            }
+            song.lyricsSectionCadences[sectionLabel] = nextSteps.slice();
+            song.updatedAt = Date.now();
+            this.save();
+            syncPreviewCadenceMarkers();
+            renderInteractivePopover(ctx);
+          };
+
+          popoverEl.querySelector('.csp-close-btn')?.addEventListener('click', hidePopover);
+          popoverEl.querySelector('.csp-preset-sel')?.addEventListener('change', (e) => {
+            const val = e.target.value;
+            if (!val) return;
+            saveSectionSteps(getPresetSteps(val));
+          });
+          popoverEl.querySelectorAll('.csp-steps-adj').forEach((btn) => {
+            btn.addEventListener('click', () => {
+              const delta = Number(btn.dataset.delta) || 0;
+              saveSectionSteps(resizeCadenceSteps(steps, steps.length + delta));
+            });
+          });
+          popoverEl.querySelectorAll('.csp-step-btn').forEach((btn) => {
+            btn.addEventListener('click', () => {
+              const sIdx = Number(btn.dataset.cspStep);
+              const next = steps.slice();
+              next[sIdx] = cycleStroke(next[sIdx]);
+              saveSectionSteps(next);
+            });
+          });
+          popoverEl.querySelector('.csp-reset-btn')?.addEventListener('click', () => {
+            if (song.lyricsSectionCadences) delete song.lyricsSectionCadences[sectionLabel];
+            song.updatedAt = Date.now();
+            this.save();
+            syncPreviewCadenceMarkers();
+            renderInteractivePopover(ctx);
+          });
+          popoverEl.querySelector('.csp-test-btn')?.addEventListener('click', () => {
+            const capo = sheetCapo();
+            const tl = buildChordSheetTimeline(song.lyrics || '', tuning);
+            const firstEv = tl.events.find(
+              (ev) => (ev.kind === 'chord' && ev.sectionLabel === sectionLabel)
+                || (ev.kind === 'solo_layer' && ev.backingSectionLabel === sectionLabel)
+            );
+            let midis = [48, 52, 55, 60, 64];
+            if (firstEv?.symbol) {
+              const { parsed, voicing } = this.getLyricsChordVoicing(song, firstEv.symbol, tuning);
+              if (voicing) {
+                midis = voicing.stringNotes.filter((n) => !n.muted).map((n) => n.midi);
+              } else if (parsed) {
+                midis = Theory.getChordType(parsed.typeId).intervals.map((iv) => 48 + parsed.rootPc + iv);
+              }
+            }
+            playStrumPreview(capo ? midis.map((m) => m + capo) : midis, steps);
+          });
+        } else if (ctx.kind === 'chord') {
+          const { sym, sectionLabel, occKey } = ctx;
+          const { pool, safeIdx, voicing, parsed } = this.getLyricsChordVoicing(song, sym, tuning);
+          const meta = this.getCadenceMetaForLyricsEvent(song, { symbol: sym, sectionLabel, occKey });
+          const steps = meta.steps;
+          const canReset = meta.source === 'occurrence' || meta.source === 'chord';
+
+          popoverEl.innerHTML = `
+            <div class="csp-head">
+              <div class="csp-title-wrap">
+                <strong class="cs-popover-sym">${escapeHtml(sym)}</strong>
+                ${sectionLabel ? `<span class="badge badge-muted">[${escapeHtml(sectionLabel)}]</span>` : ''}
+                <span class="badge ${canReset ? 'badge-gold' : 'badge-info'}">${escapeHtml(meta.sourceLabel)}</span>
+              </div>
+              <button type="button" class="btn btn-ghost btn-icon-xs csp-close-btn" aria-label="Fechar">${icon('close', 12)}</button>
+            </div>
+            ${voicing ? `
+              <div class="csp-chord-mini-row">
+                <div class="csp-chord-mini-svg">${renderVerticalChordSVG(voicing, { compact: true })}</div>
+                <div class="csp-chord-mini-info">
+                  <div class="small" style="font-weight:700;">${escapeHtml(voicing.label)}</div>
+                  <div class="muted-text small">Casas ${voicing.minFret}–${voicing.maxFret}</div>
+                  ${pool.length > 1 ? `
+                    <div class="cs-dict-stepper csp-shape-stepper">
+                      <button type="button" class="btn btn-ghost btn-icon-xs csp-sh-prev" aria-label="Shape anterior">${icon('chevronLeft', 11)}</button>
+                      <span class="stepper-text">${safeIdx + 1}/${pool.length}</span>
+                      <button type="button" class="btn btn-ghost btn-icon-xs csp-sh-next" aria-label="Próximo shape">${icon('chevronRight', 11)}</button>
+                    </div>
+                  ` : ''}
+                </div>
+              </div>
+            ` : ''}
+            ${buildStrumControlsHTML(steps, {
+              canReset,
+              resetLabel: 'Herdar',
+              testLabel: 'Testar Acorde',
+              extraBtnHtml: `<button type="button" class="btn btn-secondary btn-xs csp-apply-all-btn" title="Aplicar esta batida para todas as ocorrências de ${escapeHtml(sym)}">${icon('copy', 11)} Todos "${escapeHtml(sym)}"</button>`,
+            })}
+          `;
+
+          const saveChordSteps = (nextSteps) => {
+            if (occKey) {
+              if (!song.lyricsEventCadences || typeof song.lyricsEventCadences !== 'object') {
+                song.lyricsEventCadences = {};
+              }
+              song.lyricsEventCadences[occKey] = nextSteps.slice();
+            } else {
+              if (!song.lyricsChordCadences || typeof song.lyricsChordCadences !== 'object') {
+                song.lyricsChordCadences = {};
+              }
+              song.lyricsChordCadences[sym] = nextSteps.slice();
+            }
+            song.updatedAt = Date.now();
+            this.save();
+            syncPreviewCadenceMarkers();
+            if (!occKey) refreshDictInPlace();
+            renderInteractivePopover(ctx);
+          };
+
+          popoverEl.querySelector('.csp-close-btn')?.addEventListener('click', hidePopover);
+          popoverEl.querySelector('.csp-sh-prev')?.addEventListener('click', () => {
+            this.cycleLyricsChordShape(song, sym, -1, tuning);
+            this.playChordBySymbol(sym, tuning, sheetCapo(), song);
+            refreshDictInPlace();
+            renderInteractivePopover(ctx);
+          });
+          popoverEl.querySelector('.csp-sh-next')?.addEventListener('click', () => {
+            this.cycleLyricsChordShape(song, sym, 1, tuning);
+            this.playChordBySymbol(sym, tuning, sheetCapo(), song);
+            refreshDictInPlace();
+            renderInteractivePopover(ctx);
+          });
+          popoverEl.querySelector('.csp-preset-sel')?.addEventListener('change', (e) => {
+            const val = e.target.value;
+            if (!val) return;
+            saveChordSteps(getPresetSteps(val));
+          });
+          popoverEl.querySelectorAll('.csp-steps-adj').forEach((btn) => {
+            btn.addEventListener('click', () => {
+              const delta = Number(btn.dataset.delta) || 0;
+              saveChordSteps(resizeCadenceSteps(steps, steps.length + delta));
+            });
+          });
+          popoverEl.querySelectorAll('.csp-step-btn').forEach((btn) => {
+            btn.addEventListener('click', () => {
+              const sIdx = Number(btn.dataset.cspStep);
+              const next = steps.slice();
+              next[sIdx] = cycleStroke(next[sIdx]);
+              saveChordSteps(next);
+            });
+          });
+          popoverEl.querySelector('.csp-apply-all-btn')?.addEventListener('click', () => {
+            if (!song.lyricsChordCadences || typeof song.lyricsChordCadences !== 'object') {
+              song.lyricsChordCadences = {};
+            }
+            song.lyricsChordCadences[sym] = steps.slice();
+            // Clear individual occurrence overrides for this symbol so they follow the unified chord pattern
+            if (song.lyricsEventCadences) {
+              Object.keys(song.lyricsEventCadences).forEach((k) => {
+                if (k.includes(`::${sym}::`)) delete song.lyricsEventCadences[k];
+              });
+            }
+            song.updatedAt = Date.now();
+            this.save();
+            syncPreviewCadenceMarkers();
+            refreshDictInPlace();
+            renderInteractivePopover(ctx);
+            app?.toast?.(`Batida aplicada a todas as notas "${sym}"!`);
+          });
+          popoverEl.querySelector('.csp-reset-btn')?.addEventListener('click', () => {
+            if (occKey && song.lyricsEventCadences?.[occKey]) {
+              delete song.lyricsEventCadences[occKey];
+            } else if (song.lyricsChordCadences?.[sym]) {
+              delete song.lyricsChordCadences[sym];
+            }
+            song.updatedAt = Date.now();
+            this.save();
+            syncPreviewCadenceMarkers();
+            refreshDictInPlace();
+            renderInteractivePopover(ctx);
+          });
+          popoverEl.querySelector('.csp-test-btn')?.addEventListener('click', () => {
+            const capo = sheetCapo();
+            const baseMidis = voicing
+              ? voicing.stringNotes.filter((n) => !n.muted).map((n) => n.midi)
+              : (parsed ? Theory.getChordType(parsed.typeId).intervals.map((iv) => 48 + parsed.rootPc + iv) : [48, 52, 55, 60]);
+            playStrumPreview(capo ? baseMidis.map((m) => m + capo) : baseMidis, steps);
+          });
+        }
+
+        popoverEl.hidden = false;
+        positionPopover(ctx.targetEl, true);
+      };
+
+      const showCompactShapePopover = (sym, targetEl) => {
+        if (!sym) {
+          hidePopover();
+          return;
+        }
+        const key = `shape::${sym}`;
+        popoverEl.classList.remove('is-interactive', 'is-strum-popover');
+        if (activeKey !== key) {
+          const { pool, safeIdx, voicing } = this.getLyricsChordVoicing(song, sym, tuning);
+          if (!voicing) {
+            hidePopover();
+            return;
+          }
+          activeKey = key;
+          activeContext = null;
+          popoverEl.innerHTML = `
+            <div class="cs-popover-head">
+              <strong class="cs-popover-sym">${escapeHtml(sym)}</strong>
+              <span class="cs-popover-meta">Shape ${safeIdx + 1}/${pool.length}</span>
+            </div>
+            ${renderVerticalChordSVG(voicing, { compact: true })}
+            <div class="cs-popover-foot">${escapeHtml(voicing.label)} · Casas ${voicing.minFret}–${voicing.maxFret}</div>
+          `;
+        }
+        popoverEl.hidden = false;
+        positionPopover(targetEl, false);
+      };
+
+      if (interactiveStrum) {
+        popoverEl.addEventListener('mouseenter', () => {
+          pointerInPopover = true;
+          clearCloseTimer();
+        });
+        popoverEl.addEventListener('mouseleave', () => {
+          pointerInPopover = false;
+          scheduleHide(220);
+        });
+      }
+
+      const hoverSelector = interactiveStrum
+        ? '.cs-section[data-cs-section], .cs-chord[data-cs-chord], [data-cs-hover-chord]'
+        : '[data-cs-hover-chord], .cs-chord';
+
+      sheetContainer.addEventListener('mouseover', (e) => {
+        const hit = e.target?.closest?.(hoverSelector);
+        if (!hit || !sheetContainer.contains(hit)) return;
+        clearCloseTimer();
+
+        if (interactiveStrum && hit.classList.contains('cs-section') && hit.dataset.csSection) {
+          const sectionLabel = hit.dataset.csSection;
+          const key = `section::${sectionLabel}`;
+          if (activeKey !== key || popoverEl.hidden) {
+            activeKey = key;
+            renderInteractivePopover({ kind: 'section', sectionLabel, targetEl: hit });
+          } else {
+            positionPopover(hit, true);
+          }
+          return;
+        }
+
+        if (interactiveStrum && hit.classList.contains('cs-chord') && hit.dataset.csChord) {
+          const sym = hit.dataset.csChord;
+          const sectionLabel = hit.dataset.csSection || '';
+          const occKey = hit.dataset.csOccKey || '';
+          const key = `chord::${occKey || `${sectionLabel}::${sym}`}`;
+          if (activeKey !== key || popoverEl.hidden) {
+            activeKey = key;
+            renderInteractivePopover({ kind: 'chord', sym, sectionLabel, occKey, targetEl: hit });
+          } else {
+            positionPopover(hit, true);
+          }
+          return;
+        }
+
+        const sym = hit.dataset.csHoverChord || hit.dataset.csChord;
+        showCompactShapePopover(sym, hit);
+      });
+
+      sheetContainer.addEventListener('mouseout', (e) => {
+        const hit = e.target?.closest?.(hoverSelector);
+        if (!hit) return;
+        const related = e.relatedTarget;
+        if (interactiveStrum && related && (popoverEl === related || popoverEl.contains(related))) {
+          return;
+        }
+        const nextHit = related?.closest?.(hoverSelector);
+        if (!nextHit || !sheetContainer.contains(nextHit)) {
+          if (interactiveStrum && activeContext) {
+            scheduleHide(240);
+          } else {
+            hidePopover();
+          }
+        }
+      });
+
+      sheetContainer.addEventListener('scroll', () => {
+        if (!pointerInPopover) hidePopover();
+      }, { passive: true });
+    };
+
+    const bindClickableSheetChords = (rootEl, isStage = false) => {
+      if (!rootEl) return;
+      const triggerChord = (btn) => {
+        const sym = btn.dataset.csChord;
+        if (!sym) return;
+        const evIdx = btn.dataset.csEvent !== undefined ? Number(btn.dataset.csEvent) : -1;
+        if (isStage && Number.isInteger(evIdx) && evIdx >= 0 && this.state.playingLyrics) {
+          this.playLyricsSheet(container, app, song, tuning, evIdx);
+          return;
+        }
+        this.state.activeLyricsChord = sym;
+        this.playChordBySymbol(sym, tuning, sheetCapo(), song);
+        container.querySelectorAll('.cs-dict-card').forEach((card) => {
+          card.classList.toggle('active', card.dataset.csCard === sym);
+        });
+        if (isStage && Number.isInteger(evIdx) && evIdx >= 0) {
+          const tl = buildChordSheetTimeline(song.lyrics || '', tuning);
+          const ev = tl.events[evIdx];
+          if (ev) this.updateStageCifraHud(container, ev, tl.events[evIdx + 1] || null, tuning, 0);
+        }
+      };
+
+      rootEl.querySelectorAll('[data-cs-chord]').forEach((btn) => {
+        btn.addEventListener('click', () => triggerChord(btn));
+        if (btn.tagName !== 'BUTTON') {
+          btn.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              triggerChord(btn);
+            }
+          });
+        }
+      });
+
+      rootEl.querySelectorAll('.cs-dict-prev').forEach((btn) => {
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const sym = btn.dataset.csSym;
+          if (!sym) return;
+          this.state.activeLyricsChord = sym;
+          this.cycleLyricsChordShape(song, sym, -1, tuning);
+          this.playChordBySymbol(sym, tuning, sheetCapo(), song);
+          refreshDictInPlace();
+        });
+      });
+
+      rootEl.querySelectorAll('.cs-dict-next').forEach((btn) => {
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const sym = btn.dataset.csSym;
+          if (!sym) return;
+          this.state.activeLyricsChord = sym;
+          this.cycleLyricsChordShape(song, sym, 1, tuning);
+          this.playChordBySymbol(sym, tuning, sheetCapo(), song);
+          refreshDictInPlace();
+        });
+      });
+
+      rootEl.querySelectorAll('.cs-dict-cadence-sel').forEach((sel) => {
+        sel.addEventListener('change', (e) => {
+          const sym = sel.dataset.csSym;
+          if (!sym) return;
+          const val = e.target.value || '';
+          if (val === '__custom__') return;
+          if (!song.lyricsChordCadences || typeof song.lyricsChordCadences !== 'object') {
+            song.lyricsChordCadences = {};
+          }
+          if (val) song.lyricsChordCadences[sym] = val;
+          else delete song.lyricsChordCadences[sym];
+          song.updatedAt = Date.now();
+          this.save();
+          syncPreviewCadenceMarkers();
+        });
+      });
+
+      rootEl.querySelectorAll('[data-cs-play-tab]').forEach((btn) => {
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const rawTab = btn.dataset.csPlayTab;
+          if (rawTab) this.playEmbeddedTab(rawTab, song, tuning, sheetCapo());
+        });
+      });
+    };
+
+    const syncLiveLyricsUI = () => {
+      const previewEl = container.querySelector('#comp-lyrics-preview');
+      if (previewEl) {
+        previewEl.innerHTML = renderChordSheetHTML(song.lyrics || '', {
+          interactive: true,
+          fontSize: this.state.lyricsFontSize,
+          tuning,
+          ...this.getLyricsCadenceSets(song),
+        });
+        bindClickableSheetChords(previewEl, false);
+      }
+      refreshDictInPlace();
+      const insertBar = container.querySelector('#comp-lyrics-insert-bar');
+      if (insertBar) {
+        insertBar.innerHTML = this.renderLyricsInsertChipsHTML(song);
+        bindInsertBarButtons(insertBar);
+      }
+      const countBadge = container.querySelector('#comp-lyrics-chord-count');
+      if (countBadge) {
+        const count = extractUniqueChords(song.lyrics || '').length;
+        countBadge.className = `badge ${count ? 'badge-gold mono-text' : 'badge-muted'}`;
+        countBadge.textContent = count ? `${count} acorde${count > 1 ? 's' : ''}` : 'Sem cifra';
+      }
+    };
+
+    const lyricsArea = container.querySelector('#comp-lyrics-textarea');
+    const insertAtLyricsCursor = (text) => {
+      if (!lyricsArea) return;
+      const start = Number.isFinite(lyricsArea.selectionStart) ? lyricsArea.selectionStart : lyricsArea.value.length;
+      const end = Number.isFinite(lyricsArea.selectionEnd) ? lyricsArea.selectionEnd : start;
+      const before = lyricsArea.value.slice(0, start);
+      const after = lyricsArea.value.slice(end);
+      lyricsArea.value = `${before}${text}${after}`;
+      const nextPos = start + text.length;
+      lyricsArea.focus?.();
+      lyricsArea.setSelectionRange?.(nextPos, nextPos);
+      song.lyrics = lyricsArea.value;
+      song.updatedAt = Date.now();
+      this.save();
+      syncLiveLyricsUI();
+    };
+
+    bindClickableSheetChords(container.querySelector('#comp-lyrics-section'), false);
+    bindClickableSheetChords(container.querySelector('.stage-lyrics-block'), true);
+    bindInsertBarButtons(container.querySelector('#comp-lyrics-insert-bar'));
+    bindChordHoverPopover(container.querySelector('#comp-lyrics-preview'), container.querySelector('#comp-cs-hover-popover'), { interactiveStrum: true });
+    bindChordHoverPopover(container.querySelector('.stage-lyrics-block'), container.querySelector('#stage-cs-hover-popover'), { interactiveStrum: false });
+
+    container.querySelector('#stage-toggle-hud')?.addEventListener('click', (e) => {
+      this.state.stageShowHud = !this.state.stageShowHud;
+      const btn = e.currentTarget;
+      const hud = container.querySelector('#stage-cifra-hud');
+      if (hud) hud.hidden = !this.state.stageShowHud;
+      if (btn) {
+        btn.setAttribute('aria-pressed', this.state.stageShowHud ? 'true' : 'false');
+        btn.classList.toggle('btn-accent-active', this.state.stageShowHud);
+        btn.classList.toggle('btn-ghost', !this.state.stageShowHud);
+        const span = btn.querySelector('span');
+        if (span) span.textContent = this.state.stageShowHud ? 'Ocultar Painel' : 'Mostrar Painel';
+      }
+    });
+
+    if (lyricsArea) {
+      lyricsArea.addEventListener('paste', (e) => {
+        const rawPlain = e.clipboardData?.getData('text/plain');
+        let raw = typeof rawPlain === 'string' && rawPlain.length ? rawPlain : '';
+        if (!raw) {
+          const rawHtml = e.clipboardData?.getData('text/html') || '';
+          if (rawHtml) {
+            raw = rawHtml
+              .replace(/<br\s*\/?>/gi, '\n')
+              .replace(/<\/(p|div|li|tr|h[1-6]|pre)>/gi, '\n')
+              .replace(/<[^>]+>/g, '')
+              .replace(/&nbsp;/gi, ' ')
+              .replace(/&amp;/gi, '&')
+              .replace(/&lt;/gi, '<')
+              .replace(/&gt;/gi, '>');
+          }
+        }
+        if (!raw) return;
+        e.preventDefault();
+        const formatted = normalizePastedChordSheet(raw);
+        const start = Number.isFinite(lyricsArea.selectionStart) ? lyricsArea.selectionStart : lyricsArea.value.length;
+        const end = Number.isFinite(lyricsArea.selectionEnd) ? lyricsArea.selectionEnd : start;
+        const before = lyricsArea.value.slice(0, start);
+        const after = lyricsArea.value.slice(end);
+        const combined = before || after ? normalizePastedChordSheet(`${before}${formatted}${after}`) : formatted;
+        lyricsArea.value = combined;
+        const nextPos = Math.min(combined.length, start + formatted.length);
+        lyricsArea.setSelectionRange?.(nextPos, nextPos);
+        song.lyrics = combined;
+        song.updatedAt = Date.now();
+        this.save();
+        syncLiveLyricsUI();
+      });
+
+      lyricsArea.addEventListener('input', () => {
+        song.lyrics = lyricsArea.value;
+        song.updatedAt = Date.now();
+        this.save();
+        syncLiveLyricsUI();
+      });
+    }
+
+    container.querySelector('#comp-lyrics-autoformat')?.addEventListener('click', () => {
+      if (!String(song.lyrics || '').trim()) return;
+      song.lyrics = normalizePastedChordSheet(song.lyrics);
+      song.updatedAt = Date.now();
+      this.save();
+      if (lyricsArea) lyricsArea.value = song.lyrics;
+      syncLiveLyricsUI();
+    });
+
+    container.querySelectorAll('[data-lyrics-mode]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.state.lyricsViewMode = btn.dataset.lyricsMode;
+        this.render(container, app);
+      });
+    });
+
+    container.querySelector('#comp-lyrics-collapse')?.addEventListener('click', () => {
+      this.state.lyricsExpanded = !this.state.lyricsExpanded;
+      this.render(container, app);
+    });
+
+    container.querySelector('#comp-lyrics-toggle-diags')?.addEventListener('click', () => {
+      this.state.lyricsShowDiagrams = !this.state.lyricsShowDiagrams;
+      this.render(container, app);
+    });
+
+    const adjustLyricsFont = (delta) => {
+      this.state.lyricsFontSize = Math.max(12, Math.min(24, (this.state.lyricsFontSize || 15) + delta));
+      this.render(container, app);
+    };
+    container.querySelector('#comp-lyrics-font-down')?.addEventListener('click', () => adjustLyricsFont(-1));
+    container.querySelector('#comp-lyrics-font-up')?.addEventListener('click', () => adjustLyricsFont(1));
+    container.querySelector('#stage-lyrics-font-down')?.addEventListener('click', () => adjustLyricsFont(-1));
+    container.querySelector('#stage-lyrics-font-up')?.addEventListener('click', () => adjustLyricsFont(1));
+
+    const transposeLyricsBy = (semitones) => {
+      if (!String(song.lyrics || '').trim()) {
+        app.toast('Digite ou cole uma cifra primeiro para transpor.');
+        return;
+      }
+      song.lyrics = transposeChordSheet(song.lyrics, semitones);
+      song.updatedAt = Date.now();
+      this.save();
+      this.render(container, app);
+    };
+    container.querySelector('#comp-lyrics-tr-down')?.addEventListener('click', () => transposeLyricsBy(-1));
+    container.querySelector('#comp-lyrics-tr-up')?.addEventListener('click', () => transposeLyricsBy(1));
+
+    container.querySelector('#comp-lyrics-gen-tpl')?.addEventListener('click', async () => {
+      if (String(song.lyrics || '').trim()) {
+        const ok = await DialogModal.confirm({
+          title: 'Substituir letra atual?',
+          message: 'Gerar a estrutura a partir das sessões da música substituirá o texto atual da Letra & Cifra.',
+          confirmLabel: 'Substituir',
+          cancelLabel: 'Cancelar',
+          tone: 'warning',
+        });
+        if (!ok) return;
+      }
+      song.lyrics = generateSheetTemplateFromSong(song);
+      song.updatedAt = Date.now();
+      this.save();
+      if (this.state.lyricsViewMode === 'view') this.state.lyricsViewMode = 'split';
+      this.render(container, app);
+    });
+
+    container.querySelector('#comp-lyrics-sync-sec')?.addEventListener('click', async () => {
+      const extracted = extractSectionsFromSheet(song.lyrics || '', tuning);
+      if (!extracted.length) {
+        await DialogModal.alert({
+          title: 'Nenhum acorde encontrado na cifra',
+          message: 'Digite ou cole acordes acima da letra (ex.: Cm, Bb, G, C7) ou tablaturas antes de importar para as sessões.',
+          confirmLabel: 'Entendi',
+          tone: 'info',
+        });
+        return;
+      }
+      const totalItems = extracted.reduce((acc, s) => acc + s.chords.length, 0);
+      const ok = await DialogModal.confirm({
+        title: 'Importar acordes e tabs da cifra?',
+        message: `Foram detectadas ${extracted.length} sessão(ões) com ${totalItems} acordes/tabs na cifra. Deseja substituir as sessões atuais da música por esse conteúdo?`,
+        confirmLabel: 'Importar para Sessões',
+        cancelLabel: 'Cancelar',
+        tone: 'info',
+      });
+      if (!ok) return;
+      if (this.state.isPlaying) this.stopPlayback(container);
+      song.sections = this.buildImportedSectionsFromSheet(song, extracted, Date.now());
+      this.state.editingKey = null;
+      this.state.editingTabKey = null;
+      this.state.editingSectionCadenceId = null;
+      song.updatedAt = Date.now();
+      this.save();
+      app.toast(`${extracted.length} sessão(ões) importadas da cifra com levadas e shapes preservados!`);
+      this.render(container, app);
+    });
+
+    container.querySelectorAll('[data-stage-tab]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.state.stageViewTab = btn.dataset.stageTab;
+        this.render(container, app);
+      });
+    });
+
     container.querySelector('#comp-stage-btn')?.addEventListener('click', () => {
       this.state.stageMode = true;
+      if (String(song.lyrics || '').trim() && this.state.stageViewTab === 'all') {
+        this.state.stageViewTab = 'lyrics';
+      }
       this.render(container, app);
     });
     container.querySelector('#stage-comp-close')?.addEventListener('click', closeStage);
@@ -2646,7 +4633,10 @@ export const ModComposer = {
 
     container.querySelector('#comp-export-pdf')?.addEventListener('click', () => {
       const keyName = Theory.pcToNote(song.keyPc, Theory.useFlatsForRoot(song.keyPc));
-      const body = song.sections.map((sec) => {
+      const lyricsBlock = String(song.lyrics || '').trim()
+        ? `<div class="print-section"><h3>Letra &amp; Cifra</h3>${renderChordSheetPrintHTML(song.lyrics)}</div>`
+        : '';
+      const body = lyricsBlock + song.sections.map((sec) => {
         const sc = Theory.getScale(sec.scaleId);
         const scRoot = Theory.pcToNote(sec.scaleRootPc, Theory.useFlatsForRoot(sec.scaleRootPc));
         const reps = this.getSectionRepeats(sec);

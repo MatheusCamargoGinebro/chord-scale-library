@@ -25,6 +25,7 @@ export const ModProgressions = {
   id: 'progressions',
   _lastContainer: null,
   _stageA11yCleanup: null,
+  _loadedCadenceProgId: null,
   state: {
     keyPc: 0,
     keyQuality: 'maj', // 'maj' | 'min'
@@ -32,10 +33,9 @@ export const ModProgressions = {
     selectedProgId: 'jazz_251',
     analysisTab: 'voice_leading',
     customShapeIndices: {},
-    // Strictly momentary (in-memory only, never persisted to localStorage)
     momentaryBpm: null,
     momentaryCadenceId: null,
-    momentaryChordSteps: {}, // { [chordIdx]: string[8] }
+    momentaryChordSteps: {}, // { [chordIdx]: string[2..16] }
     editingCadenceIdx: -1,
     loopPlay: true,
     isPlaying: false,
@@ -56,7 +56,7 @@ export const ModProgressions = {
       this.state.selectedProgId = opts.selectedProgId;
       this.state.genre = 'Todos';
       this.state.customShapeIndices = {};
-      this.state.momentaryChordSteps = {};
+      this._loadedCadenceProgId = null;
       this.state.editingCadenceIdx = -1;
     }
   },
@@ -75,7 +75,7 @@ export const ModProgressions = {
       this.state.genre = 'Todos';
     }
     this.state.customShapeIndices = {};
-    this.state.momentaryChordSteps = {};
+    this._loadedCadenceProgId = null;
     this.state.editingCadenceIdx = -1;
   },
 
@@ -99,6 +99,37 @@ export const ModProgressions = {
 
   getStepsForChord(idx) {
     return this.state.momentaryChordSteps[idx] || getPresetSteps(this.getEffectiveCadenceId());
+  },
+
+  loadSavedCadenceForProg(progId) {
+    this._loadedCadenceProgId = progId;
+    const saved = Storage.getProgressionCadence(progId);
+    const steps = {};
+    if (saved && saved.steps && typeof saved.steps === 'object') {
+      Object.entries(saved.steps).forEach(([k, arr]) => {
+        if (Array.isArray(arr) && arr.length >= 2) {
+          steps[k] = arr.slice();
+        }
+      });
+    }
+    this.state.momentaryChordSteps = steps;
+    const bpmNum = Number(saved?.bpm);
+    this.state.momentaryBpm = Number.isFinite(bpmNum) && bpmNum >= 40 && bpmNum <= 220 ? Math.round(bpmNum) : null;
+  },
+
+  persistProgCadence(progId) {
+    if (!progId) return;
+    const stepsCopy = {};
+    Object.entries(this.state.momentaryChordSteps || {}).forEach(([k, arr]) => {
+      if (Array.isArray(arr) && arr.length >= 2) {
+        stepsCopy[k] = arr.slice();
+      }
+    });
+    const payload = { steps: stepsCopy };
+    if (Number.isFinite(Number(this.state.momentaryBpm))) {
+      payload.bpm = Math.max(40, Math.min(220, Math.round(Number(this.state.momentaryBpm))));
+    }
+    Storage.saveProgressionCadence(progId, payload);
   },
 
   inferScaleIdForProg(prog) {
@@ -276,6 +307,9 @@ export const ModProgressions = {
       || visibleProgs[0]
       || allProgs[0];
     this.state.selectedProgId = prog.id;
+    if (this._loadedCadenceProgId !== prog.id) {
+      this.loadSavedCadenceForProg(prog.id);
+    }
 
     const useFlats = Theory.useFlatsForRoot(this.state.keyPc, this.state.keyQuality === 'min' ? 'min' : 'maj');
     const keyName = Theory.pcToNote(this.state.keyPc, useFlats);
@@ -636,7 +670,7 @@ export const ModProgressions = {
         if (filtered.length && !filtered.some((p) => p.id === this.state.selectedProgId)) {
           this.state.selectedProgId = filtered[0].id;
           this.state.customShapeIndices = {};
-          this.state.momentaryChordSteps = {};
+          this._loadedCadenceProgId = null;
           this.state.editingCadenceIdx = -1;
         }
         this.refreshAndKeepPlaying(container, app);
@@ -646,7 +680,7 @@ export const ModProgressions = {
     container.querySelector('#prog-select-dropdown')?.addEventListener('change', (e) => {
       this.state.selectedProgId = e.target.value;
       this.state.customShapeIndices = {};
-      this.state.momentaryChordSteps = {};
+      this._loadedCadenceProgId = null;
       this.state.editingCadenceIdx = -1;
       this.refreshAndKeepPlaying(container, app);
     });
@@ -666,6 +700,8 @@ export const ModProgressions = {
 
     container.querySelector('#prog-reset-cad')?.addEventListener('click', () => {
       this.state.momentaryChordSteps = {};
+      this.state.momentaryBpm = null;
+      Storage.clearProgressionCadence(prog.id);
       app.toast('Batidas customizadas restauradas para o padrão.');
       this.refreshAndKeepPlaying(container, app);
     });
@@ -719,6 +755,7 @@ export const ModProgressions = {
             const cur = this.getStepsForChord(editingIdx).slice();
             cur[sIdx] = cycleStroke(cur[sIdx]);
             this.state.momentaryChordSteps[editingIdx] = cur;
+            this.persistProgCadence(prog.id);
             this.refreshAndKeepPlaying(container, app);
           });
         });
@@ -728,6 +765,7 @@ export const ModProgressions = {
             const delta = Number(btn.dataset.delta);
             const cur = this.getStepsForChord(editingIdx);
             this.state.momentaryChordSteps[editingIdx] = resizeCadenceSteps(cur, cur.length + delta);
+            this.persistProgCadence(prog.id);
             this.refreshAndKeepPlaying(container, app);
           });
         });
@@ -737,6 +775,7 @@ export const ModProgressions = {
           const curLen = this.getStepsForChord(editingIdx).length;
           const preset = getPresetSteps(e.target.value);
           this.state.momentaryChordSteps[editingIdx] = curLen !== 8 ? resizeCadenceSteps(preset, curLen) : preset;
+          this.persistProgCadence(prog.id);
           this.refreshAndKeepPlaying(container, app);
         });
 
@@ -749,6 +788,7 @@ export const ModProgressions = {
         };
         const commitEditorBpm = (val) => {
           previewBpmUi(val);
+          this.persistProgCadence(prog.id);
           if (this.state.isPlaying) this.startPlayback(container, prog, shapes);
         };
         editor.querySelector('.ce-bpm-range')?.addEventListener('input', (e) => previewBpmUi(e.target.value));
@@ -778,7 +818,7 @@ export const ModProgressions = {
           prog.chords.forEach((_, idx) => {
             this.state.momentaryChordSteps[idx] = sourceSteps.slice();
           });
-          app.toast('Cadência replicada para todos os acordes desta progressão!');
+          this.persistProgCadence(prog.id);
           this.refreshAndKeepPlaying(container, app);
         });
 

@@ -5,7 +5,7 @@
  * to index.html for navigation requests (never for JS/CSS/JSON).
  */
 
-const CACHE_NAME = 'chord-scale-library-v22';
+const CACHE_NAME = 'chord-scale-library-v33';
 const ASSETS = [
   './',
   './index.html',
@@ -36,6 +36,7 @@ const ASSETS = [
   './js/ui/playbackBar.js',
   './js/ui/strummingEditor.js',
   './js/ui/tabEditor.js',
+  './js/ui/chordSheet.js',
   './js/ui/globalSearch.js',
   './js/ui/tunerModal.js',
   './js/ui/fretboard.js',

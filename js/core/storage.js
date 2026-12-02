@@ -10,6 +10,7 @@ const KEYS = {
   FAVORITES: 'csl_favorites_v1',
   QUIZ: 'csl_quiz_history_v1',
   SONGS: 'csl_composer_songs_v1',
+  PROG_CADENCES: 'csl_progression_cadences_v1',
   HEATMAP: 'csl_fretboard_heatmap_v1',
   PREFS: 'csl_prefs_v1',
 };
@@ -209,6 +210,35 @@ export const Storage = {
 
   saveSongs(songs) {
     return safeWrite(KEYS.SONGS, Array.isArray(songs) ? songs : []);
+  },
+
+  // --- Saved Progression Cadences ---
+  getProgressionCadences() {
+    return safeRead(KEYS.PROG_CADENCES, {}) || {};
+  },
+
+  getProgressionCadence(progId) {
+    if (!progId) return null;
+    const all = this.getProgressionCadences();
+    const entry = all[progId];
+    return isPlainObject(entry) ? entry : null;
+  },
+
+  saveProgressionCadence(progId, data) {
+    if (!progId || !isPlainObject(data)) return false;
+    const all = this.getProgressionCadences();
+    all[progId] = data;
+    return safeWrite(KEYS.PROG_CADENCES, all);
+  },
+
+  clearProgressionCadence(progId) {
+    if (!progId) return false;
+    const all = this.getProgressionCadences();
+    if (Object.prototype.hasOwnProperty.call(all, progId)) {
+      delete all[progId];
+      return safeWrite(KEYS.PROG_CADENCES, all);
+    }
+    return true;
   },
 
   // --- Fretboard Heatmap ---

@@ -1,15 +1,14 @@
 /**
- * Interactive 24-Fret SVG Guitar Fretboard Renderer
- * Fixes inclusive startFret > 0 rendering, Light Theme/PDF label contrast,
- * CAGED open-string coverage, keyboard cell navigation, and adaptive hit targets.
+ * Interactive 24-Fret SVG Guitar Fretboard Renderer — Tactile Studio Theme
+ * Uses CSS custom properties for Dark & Light theme parity, radial heatmap
+ * gradients beneath the note layer, crisp 1px inner note borders, and full
+ * keyboard accessibility.
  */
 
 import { Theory } from '../core/theory.js';
 import { AudioEngine } from '../audio/audioEngine.js';
 import { Storage } from '../core/storage.js';
 import { escapeHtml } from '../core/sanitize.js';
-
-const LIGHT_DOT_FILLS = new Set(['#f59e0b', '#eab308', '#22c55e', '#38bdf8', '#fbbf24', '#10b981']);
 
 export function renderFretboard(container, options = {}) {
   if (!container) return;
@@ -34,7 +33,6 @@ export function renderFretboard(container, options = {}) {
   const safeStart = Math.max(0, Math.min(20, Math.round(Number(startFret) || 0)));
   const safeEnd = Math.max(safeStart + 1, Math.min(24, Math.round(Number(endFret) || 24)));
   const showNut = safeStart === 0;
-  // When startFret > 0, startFret itself is the FIRST fret drawn on the wood board (inclusive!)
   const firstBoardFret = showNut ? 1 : safeStart;
   const boardFretCount = Math.max(1, safeEnd - firstBoardFret + 1);
   const visibleFrets = Math.max(4, boardFretCount);
@@ -56,7 +54,6 @@ export function renderFretboard(container, options = {}) {
   const totalWidth = Math.round(padLeft + boardW + padRight);
   const totalHeight = Math.round(padTop + boardHeight + padBottom);
 
-  // fretXs[0] is the edge before firstBoardFret; fretXs[i] is the fret wire after fret (firstBoardFret + i - 1)
   const fretXs = [];
   if (!leftHanded) {
     let x = padLeft;
@@ -112,41 +109,44 @@ export function renderFretboard(container, options = {}) {
   let svg = `<svg id="${safeId}" class="fretboard-svg" viewBox="0 0 ${totalWidth} ${totalHeight}" xmlns="http://www.w3.org/2000/svg" role="group" aria-label="Braço interativo da guitarra com casas ${safeStart} a ${safeEnd}">`;
   svg += `<defs>
     <linearGradient id="woodGrad_${safeId}" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#2c1f19"/>
-      <stop offset="50%" stop-color="#201611"/>
-      <stop offset="100%" stop-color="#170f0c"/>
+      <stop offset="0%" style="stop-color:var(--fretboard-bg-start)"/>
+      <stop offset="100%" style="stop-color:var(--fretboard-bg-end)"/>
     </linearGradient>
-    <linearGradient id="fretMetal_${safeId}" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0%" stop-color="#94a3b8"/>
-      <stop offset="45%" stop-color="#f8fafc"/>
-      <stop offset="100%" stop-color="#64748b"/>
-    </linearGradient>
-    <linearGradient id="nutGrad_${safeId}" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0%" stop-color="#e2e8f0"/>
-      <stop offset="50%" stop-color="#ffffff"/>
-      <stop offset="100%" stop-color="#cbd5e1"/>
-    </linearGradient>
+    <radialGradient id="heatHigh_${safeId}" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" style="stop-color:var(--status-danger)" stop-opacity="0.46"/>
+      <stop offset="100%" style="stop-color:var(--status-danger)" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="heatMid_${safeId}" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" style="stop-color:var(--accent-primary)" stop-opacity="0.40"/>
+      <stop offset="100%" style="stop-color:var(--accent-primary)" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="heatLow_${safeId}" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" style="stop-color:var(--accent-secondary)" stop-opacity="0.34"/>
+      <stop offset="100%" style="stop-color:var(--accent-secondary)" stop-opacity="0"/>
+    </radialGradient>
   </defs>`;
 
   if (showNut) {
-    svg += `<rect x="${nutColX}" y="${boardTop}" width="34" height="${boardFullH}" rx="4" fill="#0f172a" fill-opacity="0.72" stroke="#334155" stroke-width="1"/>`;
+    svg += `<rect x="${nutColX}" y="${boardTop}" width="34" height="${boardFullH}" rx="4" fill="var(--fretboard-open-bg)" stroke="var(--border-subtle)" stroke-width="1"/>`;
   }
 
-  svg += `<rect x="${boardLeftX}" y="${boardTop}" width="${boardW}" height="${boardFullH}" rx="6" fill="url(#woodGrad_${safeId})" stroke="#4a352b" stroke-width="1.6"/>`;
+  svg += `<rect x="${boardLeftX}" y="${boardTop}" width="${boardW}" height="${boardFullH}" rx="6" fill="url(#woodGrad_${safeId})" stroke="var(--fretboard-border)" stroke-width="1.4"/>`;
 
-  // Individual fret compartment shading
+  // Subtle fret compartment alternating tint
   for (let i = 1; i < fretXs.length; i++) {
     const f = firstBoardFret + i - 1;
     const x1 = Math.min(fretXs[i - 1], fretXs[i]);
     const x2 = Math.max(fretXs[i - 1], fretXs[i]);
     const fw = x2 - x1;
     const isMarked = markers.includes(f);
-    const fill = isMarked ? '#f59e0b' : (f % 2 === 0 ? '#ffffff' : '#000000');
-    const opacity = isMarked ? '0.07' : (f % 2 === 0 ? '0.03' : '0.08');
-    svg += `<rect x="${x1}" y="${boardTop + 1}" width="${fw}" height="${boardFullH - 2}" fill="${fill}" fill-opacity="${opacity}"/>`;
+    if (isMarked) {
+      svg += `<rect x="${x1}" y="${boardTop + 1}" width="${fw}" height="${boardFullH - 2}" fill="var(--accent-primary)" fill-opacity="0.06"/>`;
+    } else {
+      svg += `<rect x="${x1}" y="${boardTop + 1}" width="${fw}" height="${boardFullH - 2}" fill="${f % 2 === 0 ? 'var(--fretboard-cell-light)' : 'var(--fretboard-cell-dark)'}"/>`;
+    }
   }
 
-  // CAGED region shading overlays (including open-string column when startFret === 0)
+  // CAGED region shading overlays
   if (cagedBoxes && cagedBoxes.length) {
     cagedBoxes.forEach((box) => {
       const fStart = Math.max(safeStart, box.startFret);
@@ -160,12 +160,12 @@ export function renderFretboard(container, options = {}) {
         : (fretXs[Math.min(fretXs.length - 1, fEnd - firstBoardFret + 1)] ?? fretXs[fretXs.length - 1]);
       const x1 = Math.min(edgeA, edgeB);
       const x2 = Math.max(edgeA, edgeB);
-      svg += `<rect x="${x1}" y="${boardTop}" width="${Math.max(12, x2 - x1)}" height="${boardFullH}" fill="${box.color}" fill-opacity="0.12" stroke="${box.color}" stroke-opacity="0.55" stroke-width="1.6" rx="4"/>`;
-      svg += `<text x="${(x1 + x2) / 2}" y="${boardTop - 16}" fill="${box.color}" font-size="11" font-weight="800" text-anchor="middle" font-family="Inter, sans-serif">${escapeHtml(box.name)}</text>`;
+      svg += `<rect x="${x1}" y="${boardTop}" width="${Math.max(12, x2 - x1)}" height="${boardFullH}" fill="${box.color}" fill-opacity="0.11" stroke="${box.color}" stroke-opacity="0.55" stroke-width="1.5" rx="4"/>`;
+      svg += `<text x="${(x1 + x2) / 2}" y="${boardTop - 16}" fill="${box.color}" font-size="11" font-weight="800" text-anchor="middle" font-family="var(--font-sans)">${escapeHtml(box.name)}</text>`;
     });
   }
 
-  // Heatmap overlay cells
+  // Heatmap radial translucent layer (underneath strings and notes for maximum legibility)
   if (heatmap) {
     for (let s = 0; s < numStrings; s++) {
       const y = stringY(s);
@@ -176,70 +176,70 @@ export function renderFretboard(container, options = {}) {
         if (ratio < 0.15) continue;
         const cx = fretCenterX(f);
         if (cx < 0) continue;
-        const color = ratio > 0.7 ? '#ef4444' : ratio > 0.45 ? '#f59e0b' : '#38bdf8';
-        svg += `<ellipse cx="${cx}" cy="${y}" rx="16" ry="${stringGap * 0.42}" fill="${color}" fill-opacity="${(ratio * 0.42).toFixed(2)}"/>`;
+        const gradId = ratio > 0.7 ? `heatHigh_${safeId}` : ratio > 0.45 ? `heatMid_${safeId}` : `heatLow_${safeId}`;
+        svg += `<ellipse cx="${cx}" cy="${y}" rx="20" ry="${(stringGap * 0.48).toFixed(1)}" fill="url(#${gradId})" opacity="${(0.45 + ratio * 0.55).toFixed(2)}"/>`;
       }
     }
   }
 
   // Nut or left fret boundary
   if (showNut) {
-    const nutX = leftHanded ? boardRightX - 2 : boardLeftX - 6;
-    svg += `<rect x="${nutX}" y="${boardTop - 1}" width="8" height="${boardFullH + 2}" rx="2" fill="url(#nutGrad_${safeId})" stroke="#64748b" stroke-width="1"/>`;
+    const nutX = leftHanded ? boardRightX - 2 : boardLeftX - 5;
+    svg += `<rect x="${nutX}" y="${boardTop - 1}" width="6.5" height="${boardFullH + 2}" rx="2" fill="var(--fretboard-nut)" stroke="var(--fret-wire)" stroke-width="0.8"/>`;
   } else {
-    const borderX = leftHanded ? boardRightX - 2 : boardLeftX - 2;
-    svg += `<rect x="${borderX}" y="${boardTop}" width="3.5" height="${boardFullH}" fill="url(#fretMetal_${safeId})"/>`;
+    const borderX = leftHanded ? boardRightX - 1.5 : boardLeftX - 1.5;
+    svg += `<rect x="${borderX}" y="${boardTop}" width="3" height="${boardFullH}" fill="var(--fret-wire)"/>`;
   }
 
-  // Fret wires + inlays + high-contrast top/bottom fret numbers
+  // Fret wires + inlays + crisp fret numbers
   for (let i = 1; i < fretXs.length; i++) {
     const f = firstBoardFret + i - 1;
     const x = fretXs[i];
     const cx = (fretXs[i - 1] + x) / 2;
     const isHighlightFret = markers.includes(f);
 
-    svg += `<line x1="${x + 1.8}" y1="${boardTop}" x2="${x + 1.8}" y2="${boardTop + boardFullH}" stroke="#090d16" stroke-opacity="0.78" stroke-width="2"/>`;
-    svg += `<rect x="${x - 1.7}" y="${boardTop}" width="3.4" height="${boardFullH}" rx="1" fill="url(#fretMetal_${safeId})"/>`;
+    svg += `<line x1="${x + 1.4}" y1="${boardTop}" x2="${x + 1.4}" y2="${boardTop + boardFullH}" stroke="var(--fretboard-shadow)" stroke-width="1.6"/>`;
+    svg += `<rect x="${x - 1.3}" y="${boardTop}" width="2.6" height="${boardFullH}" rx="1" fill="var(--fret-wire)"/>`;
 
     if (isHighlightFret) {
       if (doubleMarkers.includes(f)) {
-        svg += `<circle cx="${cx}" cy="${padTop + boardHeight * 0.27}" r="5.5" fill="#e2e8f0" fill-opacity="0.32" stroke="#ffffff" stroke-opacity="0.18"/>`;
-        svg += `<circle cx="${cx}" cy="${padTop + boardHeight * 0.73}" r="5.5" fill="#e2e8f0" fill-opacity="0.32" stroke="#ffffff" stroke-opacity="0.18"/>`;
+        svg += `<circle cx="${cx}" cy="${padTop + boardHeight * 0.27}" r="5.2" fill="var(--fretboard-inlay)"/>`;
+        svg += `<circle cx="${cx}" cy="${padTop + boardHeight * 0.73}" r="5.2" fill="var(--fretboard-inlay)"/>`;
       } else {
-        svg += `<circle cx="${cx}" cy="${padTop + boardHeight / 2}" r="6" fill="#e2e8f0" fill-opacity="0.32" stroke="#ffffff" stroke-opacity="0.18"/>`;
+        svg += `<circle cx="${cx}" cy="${padTop + boardHeight / 2}" r="5.8" fill="var(--fretboard-inlay)"/>`;
       }
     }
 
     if (!cagedBoxes) {
-      svg += `<text x="${cx}" y="${boardTop - 6}" fill="${isHighlightFret ? 'var(--accent-gold, #f59e0b)' : 'currentColor'}" fill-opacity="${isHighlightFret ? '1' : '0.68'}" font-size="10.5" font-weight="${isHighlightFret ? '800' : '600'}" text-anchor="middle" font-family="JetBrains Mono, monospace">${f}</text>`;
+      svg += `<text x="${cx}" y="${boardTop - 6}" fill="${isHighlightFret ? 'var(--accent-primary)' : 'currentColor'}" fill-opacity="${isHighlightFret ? '1' : '0.68'}" font-size="10.5" font-weight="${isHighlightFret ? '800' : '600'}" text-anchor="middle" font-family="var(--font-mono)">${f}</text>`;
     }
 
     if (isHighlightFret) {
-      svg += `<rect x="${cx - 12}" y="${boardTop + boardFullH + 6}" width="24" height="17" rx="4" fill="var(--accent-gold, #f59e0b)" fill-opacity="0.18" stroke="var(--accent-gold, #f59e0b)" stroke-opacity="0.45" stroke-width="1"/>`;
+      svg += `<rect x="${cx - 12}" y="${boardTop + boardFullH + 6}" width="24" height="17" rx="4" fill="var(--accent-primary-soft)" stroke="var(--accent-primary-border)" stroke-width="1"/>`;
     }
-    svg += `<text x="${cx}" y="${boardTop + boardFullH + 18}" fill="${isHighlightFret ? 'var(--accent-gold, #f59e0b)' : 'currentColor'}" fill-opacity="${isHighlightFret ? '1' : '0.78'}" font-size="11" font-weight="${isHighlightFret ? '800' : '600'}" text-anchor="middle" font-family="JetBrains Mono, monospace">${f}</text>`;
+    svg += `<text x="${cx}" y="${boardTop + boardFullH + 18}" fill="${isHighlightFret ? 'var(--accent-primary)' : 'currentColor'}" fill-opacity="${isHighlightFret ? '1' : '0.78'}" font-size="11" font-weight="${isHighlightFret ? '800' : '600'}" text-anchor="middle" font-family="var(--font-mono)">${f}</text>`;
   }
 
   // Open String "0" label
   if (showNut) {
     const openCx = fretCenterX(0);
-    svg += `<text x="${openCx}" y="${boardTop + boardFullH + 18}" fill="currentColor" fill-opacity="0.78" font-size="10.5" font-weight="700" text-anchor="middle" font-family="JetBrains Mono, monospace">0</text>`;
+    svg += `<text x="${openCx}" y="${boardTop + boardFullH + 18}" fill="currentColor" fill-opacity="0.78" font-size="10.5" font-weight="700" text-anchor="middle" font-family="var(--font-mono)">0</text>`;
     if (!cagedBoxes) {
-      svg += `<text x="${openCx}" y="${boardTop - 6}" fill="currentColor" fill-opacity="0.68" font-size="9.5" font-weight="700" text-anchor="middle" font-family="Inter, sans-serif">SOLTA</text>`;
+      svg += `<text x="${openCx}" y="${boardTop - 6}" fill="currentColor" fill-opacity="0.68" font-size="9.5" font-weight="700" text-anchor="middle" font-family="var(--font-sans)">SOLTA</text>`;
     }
   }
 
-  // Strings + high-contrast tuning labels (currentColor works in Dark, Light, and PDF)
+  // Strings + tuning labels
   const strStartX = leftHanded ? boardLeftX : (boardLeftX - (showNut ? 36 : 0));
   const strEndX = leftHanded ? (boardRightX + (showNut ? 36 : 0)) : boardRightX;
   const labelX = leftHanded ? totalWidth - 14 : 14;
   for (let s = 0; s < numStrings; s++) {
     const y = stringY(s);
-    const thickness = 1.15 + ((numStrings - 1 - s) / (numStrings - 1)) * 2.35;
+    const thickness = 1.1 + ((numStrings - 1 - s) / (numStrings - 1)) * 2.15;
     const isWound = s < numStrings - 2;
-    svg += `<line x1="${strStartX}" y1="${y + 1}" x2="${strEndX}" y2="${y + 1}" stroke="#000000" stroke-opacity="0.45" stroke-width="${thickness.toFixed(2)}"/>`;
-    svg += `<line x1="${strStartX}" y1="${y}" x2="${strEndX}" y2="${y}" stroke="${isWound ? '#cbd5e1' : '#f1f5f9'}" stroke-opacity="0.82" stroke-width="${thickness.toFixed(2)}"/>`;
-    svg += `<text x="${labelX}" y="${y + 4}" fill="currentColor" fill-opacity="0.88" font-size="12" font-weight="800" text-anchor="middle" font-family="JetBrains Mono, monospace">${escapeHtml(tuning.notes[s])}</text>`;
+    svg += `<line x1="${strStartX}" y1="${y + 1}" x2="${strEndX}" y2="${y + 1}" stroke="var(--fretboard-shadow)" stroke-width="${thickness.toFixed(2)}"/>`;
+    svg += `<line x1="${strStartX}" y1="${y}" x2="${strEndX}" y2="${y}" stroke="${isWound ? 'var(--fretboard-string-wound)' : 'var(--fretboard-string-plain)'}" stroke-opacity="0.78" stroke-width="${thickness.toFixed(2)}"/>`;
+    svg += `<text x="${labelX}" y="${y + 4}" fill="currentColor" fill-opacity="0.88" font-size="12" font-weight="800" text-anchor="middle" font-family="var(--font-mono)">${escapeHtml(tuning.notes[s])}</text>`;
   }
 
   // Arpeggio / Shape Linking connectors
@@ -252,12 +252,12 @@ export function renderFretboard(container, options = {}) {
       if (x1 > 0 && x2 > 0) {
         const midX = (x1 + x2) / 2;
         const ctrlY = Math.min(y1, y2) - 14;
-        svg += `<path d="M ${x1} ${y1} Q ${midX} ${ctrlY} ${x2} ${y2}" fill="none" stroke="#fbbf24" stroke-width="2.2" stroke-dasharray="4 3" stroke-opacity="0.9"/>`;
+        svg += `<path d="M ${x1} ${y1} Q ${midX} ${ctrlY} ${x2} ${y2}" fill="none" stroke="var(--accent-primary)" stroke-width="2" stroke-dasharray="4 3" stroke-opacity="0.9"/>`;
       }
     });
   }
 
-  // Interactive cells + Note markers
+  // Interactive cells + Tactile Note Markers
   for (let s = 0; s < numStrings; s++) {
     const y = stringY(s);
     for (let f = safeStart; f <= safeEnd; f++) {
@@ -274,28 +274,30 @@ export function renderFretboard(container, options = {}) {
       const isPlaying = activeMidi !== null && activeMidi === midi;
 
       let showDot = false;
-      let fill = '#3b82f6';
+      let intervalColor = 'var(--accent-secondary)';
       let label = Theory.pcToNote(pc, Theory.preferFlats);
       let isRoot = false;
-      let ring = false;
+      let isTarget = false;
+      let isMutedPassing = false;
 
       if (displayMode === 'selected') {
         if (isSelected) {
           showDot = true;
-          fill = '#f59e0b';
+          isRoot = true;
         }
       } else if (pos && !(displayMode === 'roots' && !pos.isRoot)) {
         showDot = true;
         isRoot = Boolean(pos.isRoot);
-        fill = pos.customColor || (isRoot ? '#f59e0b' : pos.color || '#38bdf8');
-        ring = Boolean(pos.ring);
+        isTarget = Boolean(pos.ring) && !isRoot;
+        isMutedPassing = String(pos.customColor || '').toLowerCase() === '#334155';
+        intervalColor = pos.customColor || pos.color || 'var(--accent-secondary)';
         if (displayMode === 'notes') label = pos.note ?? label;
         else if (displayMode === 'intervals') label = pos.short ?? label;
         else if (displayMode === 'degrees') label = pos.degree || pos.short || label;
         else if (displayMode === 'roots') label = pos.note ?? label;
       } else if (isSelected) {
         showDot = true;
-        fill = '#f59e0b';
+        isRoot = true;
       }
 
       const safeLabel = String(label ?? '');
@@ -312,16 +314,32 @@ export function renderFretboard(container, options = {}) {
       if (showDot) {
         const radius = isRoot || isSelected ? 12.5 : 11;
         if (isPlaying) {
-          svg += `<circle cx="${cx}" cy="${y}" r="${radius + 5}" fill="none" stroke="#fbbf24" stroke-width="2.5" opacity="0.95"/>`;
+          svg += `<circle cx="${cx}" cy="${y}" r="${radius + 5}" fill="none" stroke="var(--accent-primary)" stroke-width="2.4" opacity="0.95"/>`;
         }
-        if (isRoot || ring) {
-          svg += `<circle cx="${cx}" cy="${y}" r="${radius + 2.5}" fill="none" stroke="#ffffff" stroke-width="1.8" opacity="0.88"/>`;
+
+        if (isRoot || isSelected) {
+          // Root / Selected: solid var(--accent-primary) fill + dark high-contrast text + subtle 1px inner border
+          svg += `<circle cx="${cx}" cy="${y}" r="${radius}" fill="var(--accent-primary)" stroke="var(--fretboard-dot-stroke)" stroke-width="1.2"/>`;
+          svg += `<circle cx="${cx}" cy="${y}" r="${radius - 1.2}" fill="none" stroke="var(--border-strong)" stroke-width="1"/>`;
+          svg += `<text x="${cx}" y="${y + 3.6}" fill="var(--fretboard-root-text)" font-size="${safeLabel.length > 2 ? '8.5' : '10'}" font-weight="800" text-anchor="middle" font-family="var(--font-sans)" pointer-events="none">${escapeHtml(safeLabel)}</text>`;
+        } else if (isTarget) {
+          // Jam Mode Target Note: var(--accent-secondary) highlight + outer ring + 1px inner border
+          svg += `<circle cx="${cx}" cy="${y}" r="${radius + 3}" fill="none" stroke="var(--accent-secondary)" stroke-width="1.6" stroke-opacity="0.85"/>`;
+          svg += `<circle cx="${cx}" cy="${y}" r="${radius}" fill="var(--accent-secondary)" stroke="var(--fretboard-dot-stroke)" stroke-width="1.2"/>`;
+          svg += `<circle cx="${cx}" cy="${y}" r="${radius - 1.2}" fill="none" stroke="var(--border-strong)" stroke-width="1"/>`;
+          svg += `<text x="${cx}" y="${y + 3.6}" fill="var(--text-on-secondary)" font-size="${safeLabel.length > 2 ? '8.5' : '10'}" font-weight="800" text-anchor="middle" font-family="var(--font-sans)" pointer-events="none">${escapeHtml(safeLabel)}</text>`;
+        } else if (isMutedPassing) {
+          // Muted passing note in Jam Mode
+          svg += `<circle cx="${cx}" cy="${y}" r="${radius - 0.5}" fill="var(--bg-surface)" fill-opacity="0.88" stroke="var(--border-strong)" stroke-width="1.4"/>`;
+          svg += `<text x="${cx}" y="${y + 3.5}" fill="var(--text-secondary)" font-size="${safeLabel.length > 2 ? '8' : '9.5'}" font-weight="700" text-anchor="middle" font-family="var(--font-sans)" pointer-events="none">${escapeHtml(safeLabel)}</text>`;
+        } else {
+          // Scale / Chord note: var(--bg-surface) fill + 2px interval-colored border + 1px inner subtle border
+          svg += `<circle cx="${cx}" cy="${y}" r="${radius}" fill="var(--bg-surface)" stroke="${intervalColor}" stroke-width="2"/>`;
+          svg += `<circle cx="${cx}" cy="${y}" r="${radius - 1.5}" fill="none" stroke="var(--border-subtle)" stroke-width="1"/>`;
+          svg += `<text x="${cx}" y="${y + 3.6}" fill="var(--text-primary)" font-size="${safeLabel.length > 2 ? '8.5' : '10'}" font-weight="800" text-anchor="middle" font-family="var(--font-sans)" pointer-events="none">${escapeHtml(safeLabel)}</text>`;
         }
-        svg += `<circle cx="${cx}" cy="${y}" r="${radius}" fill="${fill}" stroke="#090d16" stroke-width="1.6"/>`;
-        const txtFill = isRoot || LIGHT_DOT_FILLS.has(String(fill).toLowerCase()) ? '#090d16' : '#ffffff';
-        svg += `<text x="${cx}" y="${y + 3.8}" fill="${txtFill}" font-size="${safeLabel.length > 2 ? '8.5' : '10'}" font-weight="800" text-anchor="middle" font-family="Inter, sans-serif" pointer-events="none">${escapeHtml(safeLabel)}</text>`;
       } else if (interactive) {
-        svg += `<circle class="fb-hover-dot" cx="${cx}" cy="${y}" r="9" fill="#f59e0b" fill-opacity="0"/>`;
+        svg += `<circle class="fb-hover-dot" cx="${cx}" cy="${y}" r="9" fill="var(--accent-primary)" fill-opacity="0"/>`;
       }
 
       if (interactive) {
@@ -344,7 +362,7 @@ export function renderFretboard(container, options = {}) {
 
       const circle = el.querySelector('circle:last-of-type');
       if (circle && typeof circle.animate === 'function') {
-        circle.animate([{ opacity: 1 }, { opacity: 0.4 }, { opacity: 1 }], { duration: 220 });
+        circle.animate([{ opacity: 1 }, { opacity: 0.4 }, { opacity: 1 }], { duration: 200 });
       }
 
       if (onFretClick) {

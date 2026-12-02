@@ -1,5 +1,5 @@
 /**
- * Visual Strumming Pattern Indicator & Momentary Per-Chord Cadence Customizer
+ * Visual Strumming Pattern Indicator & Per-Chord Cadence Customizer
  * XSS-safe, null-safe step handling, clean CSS class names, and full form label association.
  */
 
@@ -111,7 +111,10 @@ export function renderChordCadenceEditorHTML({
   canReplicate = true,
   replicateLabel = 'Replicar para todos',
   editorId = 'cadence-editor',
-}) {
+  durationLabel = 'Duração deste Acorde',
+  previewLabel = 'Testar Acorde',
+  presetPlaceholder = 'Aplicar preset...',
+} = {}) {
   const list = safeSteps(steps);
   const len = list.length;
   const safeId = escapeHtml(String(editorId || 'cadence-editor').replace(/[^a-zA-Z0-9_-]/g, ''));
@@ -122,7 +125,6 @@ export function renderChordCadenceEditorHTML({
       <div class="cadence-editor-head">
         <div>
           <strong class="icon-label">${icon('sliders', 14)} Editar Cadência de <span class="text-gold">${escapeHtml(chordLabel)}</span></strong>
-          <span class="badge badge-muted" style="margin-left:6px;">Alteração momentânea (não salva)</span>
         </div>
         <div class="action-bar">
           ${canReplicate ? `<button type="button" class="btn btn-secondary btn-xs ce-replicate">${icon('copy', 12)} ${escapeHtml(replicateLabel)}</button>` : ''}
@@ -140,7 +142,7 @@ export function renderChordCadenceEditorHTML({
         </div>
 
         <div class="pb-field">
-          <span class="pb-label">Duração deste Acorde</span>
+          <span class="pb-label">${escapeHtml(durationLabel)}</span>
           <div class="ce-steps-stepper">
             <button type="button" class="btn btn-ghost btn-xs ce-steps-adj" data-delta="-2" ${len <= 2 ? 'disabled' : ''} title="Remover 2 batidas (-1 tempo)">-2</button>
             <button type="button" class="btn btn-ghost btn-xs ce-steps-adj" data-delta="-1" ${len <= 2 ? 'disabled' : ''} title="Remover 1 batida">-1</button>
@@ -153,15 +155,15 @@ export function renderChordCadenceEditorHTML({
         <div class="pb-field">
           <label class="pb-label" for="${safeId}-preset">Base Rápida</label>
           <select id="${safeId}-preset" class="select-control select-xs ce-preset-sel">
-            <option value="">Aplicar preset neste acorde...</option>
+            <option value="">${escapeHtml(presetPlaceholder)}</option>
             ${CHORD_CADENCES.map((c) => `<option value="${escapeHtml(c.id)}">${escapeHtml(c.label)}</option>`).join('')}
           </select>
         </div>
 
-        <button type="button" class="btn btn-primary btn-xs ce-preview">${icon('play', 12)} Testar Acorde</button>
+        <button type="button" class="btn btn-primary btn-xs ce-preview">${icon('play', 12)} ${escapeHtml(previewLabel)}</button>
       </div>
 
-      <p class="small muted-text" style="margin:8px 0 6px;">Clique em cada batida abaixo para alternar o toque, ou ajuste acima quantas batidas este acorde terá (2 a 16 passos):</p>
+      <p class="small muted-text" style="margin:8px 0 6px;">Clique em cada batida abaixo para alternar o toque, ou ajuste acima quantas batidas serão tocadas (2 a 16 passos):</p>
 
       <div class="strum-editor-grid">
         ${list.map((code, i) => `

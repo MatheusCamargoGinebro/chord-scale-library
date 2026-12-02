@@ -1494,9 +1494,10 @@ class GuitarAudioEngine {
   }
 
   /**
-   * Plays a mixed progression of Chords (with variable step lengths) and Guitar Tabs/Riffs seamlessly!
+   * Plays a mixed progression of Chords (with variable step lengths), Guitar Tabs/Riffs,
+   * and simultaneous Backing Chords + Lead Solo Tabs ('solo_layer') seamlessly!
    */
-  playProgression(chordItems, { bpm = 104, cadence = this.chordCadence, loop = false, onChord = null, onBeatStep = null, onTabCol = null, onEnd = null } = {}) {
+  playProgression(chordItems, { bpm = 104, cadence = this.chordCadence, loop = false, onChord = null, onBackingChord = null, onBeatStep = null, onTabCol = null, onEnd = null } = {}) {
     this.stopSequence();
     if (!Array.isArray(chordItems) || !chordItems.length) return;
 
@@ -1512,14 +1513,67 @@ class GuitarAudioEngine {
         const offset = cursorMs;
         let itemDurMs = 0;
 
-        if (item.kind === 'tab') {
+        if (item.kind === 'solo_layer') {
+          // Track B: Lead Solo TABs
+          let tabCursorMs = 0;
+          const tabs = Array.isArray(item.tabs) ? item.tabs : [];
+          tabs.forEach((tItem, subTabIdx) => {
+            if (!tItem || !tItem.tab) return;
+            const tOffset = offset + tabCursorMs;
+            const tDur = this.scheduleTabBar(tItem.tab, tItem.tuning || item.tuning || Theory.getTuning(), {
+              bpm,
+              baseDelayMs: tOffset,
+              sessionId,
+              voiceState: sharedTabVoiceState,
+              onCol: (colIdx, beatIdx, colMs) => {
+                if (onTabCol) onTabCol(idx, colIdx, beatIdx, colMs, subTabIdx);
+                if (onBeatStep) onBeatStep(idx, colIdx, beatIdx, colMs);
+              },
+            });
+            tabCursorMs += tDur;
+          });
+
+          // Track A: Simultaneous Backing Chords (loops cleanly if lead solo is longer than 1 pass)
+          let backingCursorMs = 0;
+          const backing = Array.isArray(item.backingChords) ? item.backingChords : [];
+          if (backing.length) {
+            const maxSafetyPasses = 6;
+            let pass = 0;
+            do {
+              for (let cIdx = 0; cIdx < backing.length; cIdx++) {
+                if (pass > 0 && tabCursorMs > 0 && backingCursorMs >= tabCursorMs) break;
+                const bCh = backing[cIdx];
+                const bOffset = offset + backingCursorMs;
+                const bDur = this.scheduleChordBar(bCh.midis || [], {
+                  bpm,
+                  cadence: bCh.cadence || cadence,
+                  customSteps: bCh.customSteps || null,
+                  baseDelayMs: bOffset,
+                  sessionId,
+                  onBeatStep: (stepIdx, beatIdx, eighthMs) => {
+                    if (!tabs.length && onBeatStep) onBeatStep(idx, stepIdx, beatIdx, eighthMs);
+                  },
+                });
+                this.scheduleTimer(() => {
+                  if (sessionId !== this.playbackSessionId) return;
+                  if (onBackingChord) onBackingChord(idx, cIdx, bDur);
+                }, bOffset);
+                backingCursorMs += bDur;
+              }
+              pass++;
+            } while (tabCursorMs > 0 && backingCursorMs < tabCursorMs - 250 && pass < maxSafetyPasses);
+          }
+
+          itemDurMs = Math.max(tabCursorMs, backingCursorMs);
+          cursorMs += itemDurMs;
+        } else if (item.kind === 'tab') {
           itemDurMs = this.scheduleTabBar(item.tab, item.tuning || Theory.getTuning(), {
             bpm,
             baseDelayMs: offset,
             sessionId,
             voiceState: sharedTabVoiceState,
             onCol: (colIdx, beatIdx, colMs) => {
-              if (onTabCol) onTabCol(idx, colIdx, beatIdx, colMs);
+              if (onTabCol) onTabCol(idx, colIdx, beatIdx, colMs, 0);
               if (onBeatStep) onBeatStep(idx, colIdx, beatIdx, colMs);
             },
           });

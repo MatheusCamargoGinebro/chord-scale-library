@@ -7,7 +7,7 @@ import { RhythmEngine } from '../audio/rhythmEngine.js';
 import { Storage } from '../core/storage.js';
 import { escapeHtml, safeInt } from '../core/sanitize.js';
 import { icon } from './icons.js';
-import { renderStrumStripHTML } from './strummingEditor.js';
+import { renderStrumStripHTML, getCadenceLabel } from './strummingEditor.js';
 
 let globalBpmSyncBound = false;
 
@@ -34,12 +34,18 @@ export function renderPlaybackControlsHTML({
   customSteps = null,
   activeStep = -1,
   momentaryOnly = false,
+  extraActionHtml = '',
 } = {}) {
   const safeMode = mode === 'melodic' ? 'melodic' : 'chord';
   const safeBpm = safeInt(bpm, RhythmEngine.bpm || 104, 40, 220);
   const safePrefix = escapeHtml(String(idPrefix).replace(/[^a-zA-Z0-9_-]/g, ''));
   const options = safeMode === 'chord' ? CHORD_CADENCES : MELODIC_CADENCES;
-  const steps = customSteps || (safeMode === 'chord' ? getPresetSteps(cadence) : null);
+  const hasCustomSteps = safeMode === 'chord' && Array.isArray(customSteps) && customSteps.length >= 2;
+  const steps = hasCustomSteps ? customSteps : (safeMode === 'chord' ? getPresetSteps(cadence) : null);
+  const matchedPreset = hasCustomSteps
+    ? CHORD_CADENCES.find((c) => c.steps.join(',') === customSteps.join(','))
+    : null;
+  const effectiveSelCadence = hasCustomSteps ? (matchedPreset?.id || '__custom__') : cadence;
   const humanOn = AudioEngine.humanize;
 
   return `
@@ -55,7 +61,8 @@ export function renderPlaybackControlsHTML({
         <div class="pb-field">
           <label class="pb-label" for="${safePrefix}-cadence">${icon('sliders', 13)} Cadência</label>
           <select id="${safePrefix}-cadence" class="select-control select-xs">
-            ${options.map((c) => `<option value="${escapeHtml(c.id)}" ${c.id === cadence ? 'selected' : ''}>${escapeHtml(c.label)}</option>`).join('')}
+            ${effectiveSelCadence === '__custom__' ? `<option value="__custom__" selected>${escapeHtml(getCadenceLabel(customSteps))} (${customSteps.length}p)</option>` : ''}
+            ${options.map((c) => `<option value="${escapeHtml(c.id)}" ${c.id === effectiveSelCadence ? 'selected' : ''}>${escapeHtml(c.label)}</option>`).join('')}
           </select>
         </div>
         <div class="pb-field">
@@ -63,6 +70,7 @@ export function renderPlaybackControlsHTML({
             ${icon('activity', 13)}<span>Humanizar</span>
           </button>
         </div>
+        ${extraActionHtml ? `<div class="pb-field">${extraActionHtml}</div>` : ''}
       </div>
       ${showStrumStrip && steps ? `
         <div class="pb-strum-row">
@@ -138,6 +146,7 @@ export function bindPlaybackControls(container, {
 
   cadEl?.addEventListener('change', (e) => {
     const val = e.target.value;
+    if (val === '__custom__') return;
     if (mode === 'chord') {
       if (!momentaryOnly) AudioEngine.setChordCadence(val);
       const strip = container.querySelector(`#${safePrefix}-strum-strip`);

@@ -1,4 +1,7 @@
-/* Module-Specific Layouts & Visualizations */
+/* ==========================================================================
+   Tactile Studio — Module-Specific Layouts & Visualizations
+   Zero standalone hex literals — 100% token-driven
+   ========================================================================== */
 
 /* --- Module 1: Chords --- */
 .selector-row {
@@ -53,9 +56,9 @@
 .chord-big-name {
   margin: 0;
   font-size: 30px;
-  font-weight: 900;
-  letter-spacing: -0.03em;
-  color: var(--accent-gold);
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  color: var(--accent-primary);
 }
 
 .theory-label {
@@ -63,25 +66,28 @@
   font-size: 10.5px;
   font-weight: 700;
   text-transform: uppercase;
+  letter-spacing: 0.05em;
   color: var(--text-muted);
   margin-bottom: 4px;
 }
 
 .inv-chip {
-  background: var(--bg-card);
+  background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
   color: var(--text-primary);
-  padding: 3px 8px;
-  border-radius: 6px;
+  padding: 3px 9px;
+  border-radius: var(--radius-full);
   font-size: 12px;
   font-weight: 700;
   cursor: pointer;
+  transition: border-color var(--transition-fast), color var(--transition-fast), background var(--transition-fast);
 }
 
 .inv-chip.active,
 .inv-chip:hover {
-  border-color: var(--accent-gold);
-  color: var(--accent-gold);
+  border-color: var(--accent-primary);
+  color: var(--accent-primary);
+  background: var(--accent-primary-soft);
 }
 
 .shape-nav-bar {
@@ -105,12 +111,14 @@
 
 .shape-counter {
   font-size: 13px;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
   color: var(--text-secondary);
 }
 
 .shape-label-badge {
-  background: var(--accent-gold-soft);
-  color: var(--accent-gold);
+  background: var(--accent-primary-soft);
+  color: var(--accent-primary);
   padding: 4px 10px;
   border-radius: var(--radius-sm);
   font-size: 12.5px;
@@ -128,12 +136,12 @@
 .ccard-diagram {
   cursor: pointer;
   padding: 4px 0;
-  transition: transform var(--transition);
+  transition: transform var(--transition-fast);
 }
 
 .pchord-diagram-click:hover,
 .ccard-diagram:hover {
-  transform: scale(1.03);
+  transform: scale(1.02);
 }
 
 .shape-stepper {
@@ -143,9 +151,9 @@
   gap: 6px;
   margin-top: 6px;
   padding: 4px 6px;
-  background: var(--bg-card);
+  background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
 }
 
 .stepper-text {
@@ -153,6 +161,7 @@
   font-weight: 700;
   color: var(--text-secondary);
   font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
 }
 
 .pchord-shape-label {
@@ -172,19 +181,19 @@
   margin-bottom: 14px;
   min-height: 44px;
   border-radius: var(--radius-md);
-  transition: background var(--transition), border-color var(--transition);
+  transition: background var(--transition-fast), border-color var(--transition-fast);
 }
 
 .composer-chords-grid.drag-over {
-  background: var(--accent-gold-soft);
-  outline: 2px dashed var(--accent-gold);
+  background: var(--accent-primary-soft);
+  outline: 2px dashed var(--accent-primary);
   outline-offset: 2px;
 }
 
 .composer-chord-card {
-  flex: 0 1 215px;
-  min-width: min(195px, 100%);
-  max-width: 245px;
+  flex: 1 1 276px;
+  min-width: min(264px, 100%);
+  max-width: 320px;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
@@ -194,7 +203,12 @@
   padding: 12px;
   text-align: center;
   overflow: hidden;
-  transition: border-color var(--transition), box-shadow var(--transition), transform var(--transition);
+  transition: border-color var(--transition-fast), box-shadow var(--transition-fast), transform var(--transition-fast);
+}
+
+.composer-chord-card .chord-svg-vertical {
+  max-width: 195px;
+  margin: 0 auto;
 }
 
 .ccard-actions {
@@ -202,6 +216,12 @@
   align-items: center;
   gap: 2px;
   flex-shrink: 0;
+  margin-left: auto;
+}
+
+.ccard-actions .btn-icon-xs {
+  width: 24px;
+  height: 24px;
 }
 
 .composer-chord-card:hover {
@@ -209,15 +229,15 @@
 }
 
 .composer-chord-card.playing {
-  border-color: var(--accent-gold);
-  box-shadow: var(--shadow-glow);
+  border-color: var(--accent-primary);
+  box-shadow: var(--shadow-glow-primary);
   transform: translateY(-2px);
 }
 
 .composer-chord-card.editing-cadence,
 .prog-chord-card.editing-cadence {
-  border-color: var(--accent-blue);
-  box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.45);
+  border-color: var(--accent-secondary);
+  box-shadow: var(--shadow-glow-secondary);
 }
 
 .composer-chord-card.dragging {
@@ -226,8 +246,8 @@
 }
 
 .composer-chord-card.drag-over {
-  border: 2px dashed var(--accent-gold);
-  background: var(--accent-gold-soft);
+  border: 2px dashed var(--accent-primary);
+  background: var(--accent-primary-soft);
 }
 
 .drag-handle {
@@ -244,23 +264,34 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 6px;
-  margin-bottom: 4px;
+  margin-bottom: 6px;
   font-size: 14px;
 }
 
+.ccard-head .badge {
+  flex-shrink: 0;
+  padding: 2px 7px;
+  font-size: 11px;
+}
+
 .ccard-name {
-  flex: 1;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   text-align: left;
-  color: var(--accent-gold);
+  color: var(--accent-primary);
 }
 
 /* Momentary Per-Chord Cadence Editor Panel */
 .cadence-editor-panel {
   margin-top: 14px;
   margin-bottom: 14px;
-  border-color: rgba(56, 189, 248, 0.42);
-  background: linear-gradient(180deg, rgba(56, 189, 248, 0.06), var(--bg-subcard));
+  border-color: var(--accent-secondary-border);
+  background: var(--bg-subcard);
 }
 
 .cadence-editor-head {
@@ -296,21 +327,25 @@
   justify-content: center;
   gap: 4px;
   padding: 9px 4px;
-  background: var(--bg-card);
+  background: var(--bg-surface);
   color: var(--text-primary);
   border: 1px solid var(--border-strong);
-  border-radius: 9px;
+  border-radius: var(--radius-md);
   cursor: pointer;
-  transition: all 0.12s ease;
+  transition: border-color var(--transition-fast), transform var(--transition-fast), background var(--transition-fast);
 }
 
 .strum-edit-btn:hover {
-  border-color: var(--accent-gold);
+  border-color: var(--accent-primary);
   transform: translateY(-1px);
 }
 
+.strum-edit-btn:active {
+  transform: scale(0.98);
+}
+
 .strum-edit-btn.is-rest {
-  opacity: 0.58;
+  opacity: 0.55;
 }
 
 .strum-code-lbl {
@@ -324,13 +359,13 @@
   position: fixed;
   inset: 0;
   z-index: 75;
-  background: var(--bg-app);
+  background: var(--bg-canvas);
   padding: 24px 28px;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
   gap: 20px;
-  animation: fadeSlide 0.2s ease-out;
+  animation: fadeSlide var(--transition-fast);
 }
 
 .stage-header {
@@ -346,8 +381,9 @@
 .stage-title {
   margin: 0 0 8px;
   font-size: 26px;
-  font-weight: 900;
-  color: var(--accent-gold);
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  color: var(--text-primary);
 }
 
 .stage-beat-dots {
@@ -359,25 +395,26 @@
 .beat-dot {
   width: 28px;
   height: 28px;
-  border-radius: 50%;
+  border-radius: var(--radius-sm);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
   font-size: 12px;
   font-weight: 800;
-  background: var(--bg-card);
-  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
   color: var(--text-muted);
-  transition: all 0.08s ease;
+  transition: background var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast), transform var(--transition-fast);
 }
 
 .beat-dot.on {
-  background: var(--accent-gold);
-  border-color: var(--accent-gold);
-  color: var(--text-on-accent);
-  box-shadow: 0 0 14px rgba(245, 158, 11, 0.65);
-  transform: scale(1.12);
+  background: var(--accent-primary);
+  border-color: var(--accent-primary);
+  color: var(--text-on-primary);
+  box-shadow: var(--shadow-pad-active);
+  transform: scale(1.08);
 }
 
 .stage-sections-wrap {
@@ -391,20 +428,20 @@
   align-items: center;
   gap: 10px;
   margin-bottom: 12px;
+  flex-wrap: wrap;
 }
 
 .stage-chords-grid {
   display: flex;
   flex-direction: row;
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
   gap: 16px;
-  overflow-x: auto;
+  overflow-x: visible;
   align-items: stretch;
   padding: 8px 4px 16px;
-  scrollbar-width: thin;
 }
 
-/* Left-to-Right Color Sweep Animations (synced to exact note/chord duration via --sweep-dur) */
+/* Left-to-Right Color Sweep Animations (synced via --sweep-dur) */
 @keyframes sweepColorLR {
   from { background-position: 100% 0; }
   to { background-position: 0% 0; }
@@ -418,18 +455,18 @@
 .stage-chord-card {
   position: relative;
   overflow: hidden;
-  flex: 1 0 205px;
+  flex: 1 1 205px;
   max-width: 260px;
-  background: var(--bg-card);
+  background: var(--bg-surface);
   color: var(--text-primary);
-  border: 2px solid var(--border-subtle);
+  border: 1px solid var(--border-subtle);
   border-radius: var(--radius-lg);
   padding: 14px 12px;
   text-align: center;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  transition: border-color 0.14s ease, box-shadow 0.14s ease;
+  transition: border-color var(--transition-fast), box-shadow var(--transition-fast);
 }
 
 .stage-chord-card::before {
@@ -438,8 +475,8 @@
   top: 0;
   left: 0;
   right: 0;
-  height: 4px;
-  background: var(--accent-gold);
+  height: 3px;
+  background: var(--accent-primary);
   transform-origin: left center;
   transform: scaleX(0);
   pointer-events: none;
@@ -451,8 +488,8 @@
 }
 
 .stage-chord-card.playing {
-  border-color: var(--accent-gold);
-  box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.22), 0 10px 28px rgba(245, 158, 11, 0.16);
+  border-color: var(--accent-primary);
+  box-shadow: var(--shadow-glow-primary);
 }
 
 .stage-chord-card.playing::before {
@@ -460,7 +497,7 @@
 }
 
 .stage-chord-card.playing .stage-chord-title-sweep {
-  background-image: linear-gradient(90deg, var(--accent-gold) 0%, var(--accent-gold) 50%, var(--text-primary) 50%, var(--text-primary) 100%);
+  background-image: linear-gradient(90deg, var(--accent-primary) 0%, var(--accent-primary) 50%, var(--text-primary) 50%, var(--text-primary) 100%);
   background-size: 200% 100%;
   background-position: 100% 0;
   -webkit-background-clip: text;
@@ -484,7 +521,7 @@
   padding: 8px 6px 6px;
   background: var(--bg-subcard);
   border: 1px solid var(--border-subtle);
-  border-radius: 10px;
+  border-radius: var(--radius-md);
 }
 
 .stage-cad-label {
@@ -511,17 +548,17 @@
   justify-content: center;
   gap: 1px;
   padding: 4px 1px;
-  border-radius: 5px;
-  background: var(--bg-card);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
-  transition: border-color 0.08s ease;
+  transition: border-color var(--transition-fast);
 }
 
 .mini-strum-cell::before {
   content: '';
   position: absolute;
   inset: 0;
-  background: var(--accent-gold);
+  background: var(--accent-primary);
   transform-origin: left center;
   transform: scaleX(0);
   z-index: 0;
@@ -533,19 +570,17 @@
   z-index: 1;
 }
 
-/* Uniform neutral color for ALL cadence icons inside Stage Mode until their beat plays */
 .stage-cadence-box .mini-strum-cell .stroke-glyph {
   color: var(--text-secondary) !important;
 }
 
 .mini-strum-cell.is-rest {
-  opacity: 0.55;
+  opacity: 0.50;
 }
 
-/* Left-to-right color sweep synced to exact step duration (zero scale, REST '.' NEVER changes color) */
 .mini-strum-cell.is-now:not(.is-rest) {
-  border-color: var(--accent-gold);
-  color: var(--text-on-accent);
+  border-color: var(--accent-primary);
+  color: var(--text-on-primary);
   opacity: 1;
 }
 
@@ -555,23 +590,23 @@
 
 .mini-strum-cell.is-now:not(.is-rest) .mini-beat,
 .mini-strum-cell.is-now:not(.is-rest) .stroke-glyph {
-  color: var(--text-on-accent) !important;
+  color: var(--text-on-primary) !important;
 }
 
-/* Full-width ASCII Tablature Row in Stage Mode (own line, never side-by-side with chords!) */
+/* Full-width ASCII Tablature Row in Stage Mode */
 .stage-tab-row {
   width: 100%;
   margin: 12px 0;
   padding: 16px 18px;
   border-radius: var(--radius-lg);
-  background: var(--bg-card);
-  border: 2px solid var(--border-subtle);
-  transition: border-color 0.16s ease, box-shadow 0.16s ease;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  transition: border-color var(--transition-fast), box-shadow var(--transition-fast);
 }
 
 .stage-tab-row.playing {
-  border-color: var(--accent-gold);
-  box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.22), 0 10px 28px rgba(245, 158, 11, 0.14);
+  border-color: var(--accent-primary);
+  box-shadow: var(--shadow-glow-primary);
 }
 
 .stage-tab-row-head {
@@ -598,6 +633,7 @@
   background: var(--bg-input);
   border: 1px solid var(--border-subtle);
   font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
   font-size: 15px;
   line-height: 1.5;
 }
@@ -614,7 +650,7 @@
 }
 
 .stage-tab-str {
-  color: var(--accent-gold);
+  color: var(--accent-primary);
   font-weight: 800;
 }
 
@@ -624,7 +660,6 @@
   font-weight: 500;
 }
 
-/* Only notes & techniques sweep color left-to-right; dashes NEVER change color */
 .stage-tab-note {
   display: inline-block;
   color: var(--text-primary);
@@ -633,11 +668,11 @@
 
 .stage-tab-note.is-pm,
 .stage-tab-pm {
-  color: #ea580c;
+  color: var(--accent-pm);
 }
 
 .stage-tab-note.is-now {
-  background-image: linear-gradient(90deg, var(--accent-gold) 0%, var(--accent-gold) 50%, var(--text-primary) 50%, var(--text-primary) 100%);
+  background-image: linear-gradient(90deg, var(--accent-primary) 0%, var(--accent-primary) 50%, var(--text-primary) 50%, var(--text-primary) 100%);
   background-size: 200% 100%;
   background-position: 100% 0;
   -webkit-background-clip: text;
@@ -649,25 +684,26 @@
 
 .stage-tab-note.is-pm.is-now,
 .stage-tab-pm.is-now {
-  background-image: linear-gradient(90deg, var(--accent-gold) 0%, var(--accent-gold) 50%, #ea580c 50%, #ea580c 100%);
+  background-image: linear-gradient(90deg, var(--accent-primary) 0%, var(--accent-primary) 50%, var(--accent-pm) 50%, var(--accent-pm) 100%);
 }
 
 .mini-beat {
   font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
   font-size: 10px;
   font-weight: 700;
   color: var(--text-muted);
 }
 
-/* Composer Section Top Summary Strip (Name + Repeats + Chord Names + Inline Cadence Icons) */
+/* Composer Section Top Summary Strip */
 .sec-top-summary-bar {
   display: flex;
   justify-content: space-between;
   align-items: center;
   gap: 12px;
   flex-wrap: wrap;
-  padding-bottom: 10px;
-  margin-bottom: 10px;
+  padding-bottom: 12px;
+  margin-bottom: 12px;
   border-bottom: 1px solid var(--border-subtle);
 }
 
@@ -680,26 +716,30 @@
   min-width: 240px;
 }
 
+/* Repeat Counter Pill (1x - 16x) */
 .sec-repeat-control {
   display: inline-flex;
   align-items: center;
   gap: 4px;
   height: 28px;
-  padding: 0 8px;
+  padding: 0 10px;
   background: var(--bg-subcard);
   border: 1px solid var(--border-strong);
-  border-radius: 7px;
+  border-radius: var(--radius-full);
   color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
   font-size: 12px;
   font-weight: 700;
 }
 
 .sec-repeat-input {
-  width: 36px;
+  width: 34px;
   background: transparent;
   border: none;
-  outline: none;
-  color: var(--accent-gold);
+  color: var(--accent-primary);
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
   font-size: 12.5px;
   font-weight: 800;
   text-align: center;
@@ -723,20 +763,19 @@
   display: inline-flex;
   align-items: center;
   padding: 3px 9px;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   background: var(--bg-subcard);
   border: 1px solid var(--border-subtle);
   font-size: 13px;
   font-weight: 800;
   color: var(--text-primary);
-  transition: all 0.12s ease;
+  transition: background var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast);
 }
 
 .summary-chord-tag.playing {
-  background: var(--accent-gold);
-  border-color: var(--accent-gold);
-  color: var(--text-on-accent);
-  box-shadow: 0 0 10px rgba(245, 158, 11, 0.45);
+  background: var(--accent-primary);
+  border-color: var(--accent-primary);
+  color: var(--text-on-primary);
 }
 
 .inline-cadence-icons {
@@ -744,7 +783,7 @@
   align-items: center;
   gap: 3px;
   padding: 3px 8px;
-  border-radius: 7px;
+  border-radius: var(--radius-sm);
   background: var(--bg-subcard);
   border: 1px solid var(--border-subtle);
 }
@@ -800,18 +839,19 @@
   padding: 10px;
   text-align: center;
   cursor: pointer;
-  transition: all var(--transition);
+  transition: border-color var(--transition-fast), transform var(--transition-fast), background var(--transition-fast);
   color: var(--text-primary);
 }
 
 .shape-thumb:hover {
   border-color: var(--border-strong);
+  background: var(--bg-surface-hover);
   transform: translateY(-2px);
 }
 
 .shape-thumb.active {
-  border-color: var(--accent-gold);
-  box-shadow: var(--shadow-glow);
+  border-color: var(--accent-primary);
+  box-shadow: var(--shadow-glow-primary);
 }
 
 .thumb-head {
@@ -833,7 +873,7 @@
   white-space: nowrap;
 }
 
-/* --- AI Panel --- */
+/* --- IA Musical Cards (Subtle accent-secondary styling & pill chips) --- */
 .ai-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr));
@@ -846,6 +886,17 @@
   gap: 14px;
 }
 
+.ai-grid > .subcard,
+.ai-grid-3 > .subcard {
+  border: 1px solid var(--accent-secondary-soft);
+  background: var(--bg-subcard);
+}
+
+.ai-grid > .subcard > .subcard-title,
+.ai-grid-3 > .subcard > .subcard-title {
+  color: var(--accent-secondary);
+}
+
 .ai-list {
   display: flex;
   flex-direction: column;
@@ -853,10 +904,15 @@
 }
 
 .ai-item {
-  background: var(--bg-card);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  border: 1px solid var(--accent-secondary-soft);
+  border-radius: var(--radius-md);
   padding: 10px 12px;
+  transition: border-color var(--transition-fast);
+}
+
+.ai-item:hover {
+  border-color: var(--accent-secondary-border);
 }
 
 .ai-item-head,
@@ -872,6 +928,25 @@
 .ai-sub-row {
   margin-top: 6px;
   font-size: 12.5px;
+}
+
+.ai-open-scale,
+.ai-open-chord,
+.prog-ai-scale,
+.prog-ai-arp {
+  border-radius: var(--radius-full);
+  background: var(--accent-secondary-soft);
+  border-color: var(--accent-secondary-border);
+  color: var(--accent-secondary);
+}
+
+.ai-open-scale:hover:not(:disabled),
+.ai-open-chord:hover:not(:disabled),
+.prog-ai-scale:hover:not(:disabled),
+.prog-ai-arp:hover:not(:disabled) {
+  background: var(--accent-secondary);
+  border-color: var(--accent-secondary);
+  color: var(--text-on-secondary);
 }
 
 /* --- Module 2: Fretboard & Reverse Finder --- */
@@ -922,14 +997,14 @@
   align-items: center;
   gap: 10px;
   padding: 8px 10px;
-  background: var(--bg-card);
+  background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-sm);
 }
 
 .match-symbol {
   font-size: 15px;
-  color: var(--accent-gold);
+  color: var(--accent-primary);
   margin-right: 8px;
 }
 
@@ -957,7 +1032,14 @@
   gap: 2px;
 }
 
-.iv-deg { font-size: 11px; font-weight: 700; color: var(--text-muted); font-family: var(--font-mono); }
+.iv-deg {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
 .iv-note { font-size: 18px; font-weight: 800; }
 .iv-name { font-size: 10.5px; color: var(--text-secondary); }
 
@@ -981,16 +1063,17 @@
   border-radius: var(--radius-md);
   padding: 13px;
   cursor: pointer;
-  transition: all var(--transition);
+  transition: border-color var(--transition-fast), background var(--transition-fast);
 }
 
 .mode-card:hover {
   border-color: var(--border-strong);
+  background: var(--bg-surface-hover);
 }
 
 .mode-card.active {
-  border-color: var(--accent-gold);
-  box-shadow: var(--shadow-glow);
+  border-color: var(--accent-primary);
+  box-shadow: var(--shadow-glow-primary);
 }
 
 .mode-card-head {
@@ -1001,13 +1084,14 @@
 }
 
 .mode-deg {
-  background: var(--accent-gold-soft);
-  color: var(--accent-gold);
+  background: var(--accent-primary-soft);
+  color: var(--accent-primary);
   font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
   font-weight: 800;
   font-size: 11px;
   padding: 2px 7px;
-  border-radius: 5px;
+  border-radius: var(--radius-sm);
 }
 
 .mode-char {
@@ -1024,9 +1108,9 @@
 }
 
 .mode-deg-cell {
-  background: var(--bg-card);
+  background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   padding: 5px 2px;
   text-align: center;
   display: flex;
@@ -1034,15 +1118,22 @@
 }
 
 .mode-deg-cell.altered {
-  background: rgba(236, 72, 153, 0.16);
-  border-color: rgba(236, 72, 153, 0.55);
+  background: var(--status-danger-soft);
+  border-color: var(--status-danger-border);
 }
 
 .mode-deg-cell.altered .m-iv {
-  color: var(--accent-pink);
+  color: var(--status-danger);
 }
 
-.m-iv { font-size: 10px; font-family: var(--font-mono); color: var(--text-muted); font-weight: 700; }
+.m-iv {
+  font-size: 10px;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+  font-weight: 700;
+}
+
 .m-nt { font-size: 13px; font-weight: 800; }
 
 .mode-footer {
@@ -1061,11 +1152,11 @@
   width: 6px;
   height: 12px;
   border-radius: 2px;
-  background: var(--bg-elevated);
+  background: var(--bg-surface-hover);
 }
 
 .brightness-bar i.lit {
-  background: var(--accent-gold);
+  background: var(--accent-primary);
 }
 
 /* --- Module 5: Arpeggios --- */
@@ -1085,7 +1176,7 @@
 }
 
 .link-arrow {
-  color: var(--accent-gold);
+  color: var(--accent-primary);
   font-weight: 800;
 }
 
@@ -1127,17 +1218,28 @@
 .compat-ring {
   width: 82px;
   height: 82px;
-  border-radius: 50%;
-  border: 3px solid var(--accent-green);
-  background: var(--accent-green-soft);
+  border-radius: var(--radius-full);
+  border: 2px solid var(--status-success);
+  background: var(--status-success-soft);
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
 }
 
-.compat-ring strong { font-size: 20px; line-height: 1; color: var(--accent-green); }
-.compat-ring span { font-size: 10px; text-transform: uppercase; color: var(--text-secondary); }
+.compat-ring strong {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 20px;
+  line-height: 1;
+  color: var(--status-success);
+}
+
+.compat-ring span {
+  font-size: 10px;
+  text-transform: uppercase;
+  color: var(--text-secondary);
+}
 
 .compare-results-grid {
   display: grid;
@@ -1158,6 +1260,19 @@
   height: auto;
 }
 
+.cof-wedge {
+  transition: opacity var(--transition-fast), filter var(--transition-fast);
+}
+
+.cof-wedge.is-outside {
+  opacity: 0.35;
+}
+
+.cof-wedge:hover,
+.cof-wedge:focus-visible {
+  opacity: 1;
+}
+
 .prog-chords-row {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
@@ -1171,16 +1286,16 @@
   padding: 10px;
   text-align: center;
   cursor: pointer;
-  transition: all var(--transition);
+  transition: border-color var(--transition-fast), box-shadow var(--transition-fast), transform var(--transition-fast);
 }
 
 .prog-chord-card:hover {
-  border-color: var(--accent-blue);
+  border-color: var(--accent-secondary-border);
 }
 
 .prog-chord-card.playing {
-  border-color: var(--accent-gold);
-  box-shadow: var(--shadow-glow);
+  border-color: var(--accent-primary);
+  box-shadow: var(--shadow-glow-primary);
   transform: scale(1.02);
 }
 
@@ -1192,13 +1307,14 @@
 }
 
 .roman-badge {
-  background: var(--bg-elevated);
-  color: var(--accent-gold);
+  background: var(--bg-surface-hover);
+  color: var(--accent-primary);
   font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
   font-size: 11px;
   font-weight: 800;
   padding: 2px 7px;
-  border-radius: 5px;
+  border-radius: var(--radius-sm);
 }
 
 .vl-grid {
@@ -1222,15 +1338,16 @@
 
 .vl-pill {
   font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
   font-size: 11px;
   padding: 3px 7px;
-  border-radius: 5px;
+  border-radius: var(--radius-sm);
   border: 1px solid var(--border-subtle);
 }
 
-.vl-pill.common { background: var(--accent-green-soft); color: var(--accent-green); }
-.vl-pill.step { background: var(--accent-blue-soft); color: var(--accent-blue); }
-.vl-pill.leap { background: var(--bg-card); color: var(--text-secondary); }
+.vl-pill.common { background: var(--status-success-soft); color: var(--status-success); }
+.vl-pill.step { background: var(--accent-secondary-soft); color: var(--accent-secondary); }
+.vl-pill.leap { background: var(--bg-surface); color: var(--text-secondary); }
 
 /* --- Module 8: Quiz Trainer --- */
 .quiz-hud {
@@ -1242,16 +1359,18 @@
 .hud-chip {
   padding: 5px 10px;
   border-radius: var(--radius-sm);
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
   font-size: 12.5px;
-  font-weight: 800;
+  font-weight: 700;
   background: var(--bg-subcard);
   border: 1px solid var(--border-subtle);
 }
 
-.hud-chip.good { color: var(--accent-green); }
-.hud-chip.bad { color: var(--accent-red); }
-.hud-chip.info { color: var(--accent-blue); }
-.hud-chip.gold { color: var(--accent-gold); }
+.hud-chip.good { color: var(--status-success); }
+.hud-chip.bad { color: var(--status-danger); }
+.hud-chip.info { color: var(--accent-secondary); }
+.hud-chip.gold { color: var(--accent-primary); }
 
 .quiz-stage-head {
   display: flex;
@@ -1281,24 +1400,28 @@
   font-size: 15px;
   font-weight: 700;
   cursor: pointer;
-  transition: all var(--transition);
+  transition: border-color var(--transition-fast), background var(--transition-fast), transform var(--transition-fast);
 }
 
 .quiz-opt-btn:hover:not(:disabled) {
-  border-color: var(--accent-gold);
-  background: var(--accent-gold-soft);
+  border-color: var(--accent-primary);
+  background: var(--accent-primary-soft);
+}
+
+.quiz-opt-btn:active:not(:disabled) {
+  transform: scale(0.98);
 }
 
 .quiz-opt-btn.opt-correct {
-  background: var(--accent-green-soft);
-  border-color: var(--accent-green);
-  color: var(--accent-green);
+  background: var(--status-success-soft);
+  border-color: var(--status-success);
+  color: var(--status-success);
 }
 
 .quiz-opt-btn.opt-wrong {
-  background: var(--accent-red-soft);
-  border-color: var(--accent-red);
-  color: var(--accent-red);
+  background: var(--status-danger-soft);
+  border-color: var(--status-danger);
+  color: var(--status-danger);
 }
 
 .quiz-feedback {
@@ -1312,8 +1435,8 @@
   flex-wrap: wrap;
 }
 
-.quiz-feedback.good { background: var(--accent-green-soft); border: 1px solid var(--accent-green); }
-.quiz-feedback.bad { background: var(--accent-red-soft); border: 1px solid var(--accent-red); }
+.quiz-feedback.good { background: var(--status-success-soft); border: 1px solid var(--status-success); }
+.quiz-feedback.bad { background: var(--status-danger-soft); border: 1px solid var(--status-danger); }
 
 .stats-summary-grid {
   display: grid;
@@ -1330,7 +1453,11 @@
 }
 
 .stat-tile span { display: block; font-size: 11.5px; color: var(--text-muted); }
-.stat-tile strong { font-size: 22px; }
+.stat-tile strong {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 22px;
+}
 
 /* --- Module 9: Favorites --- */
 .fav-grid {
@@ -1370,6 +1497,12 @@
   border-top: 1px solid var(--border-subtle);
 }
 
+.comp-new-sec-input {
+  min-width: 210px;
+  max-width: 300px;
+  flex: 0 1 260px;
+}
+
 .composer-sections {
   display: flex;
   flex-direction: column;
@@ -1377,21 +1510,65 @@
 }
 
 .composer-sec-card.playing-section {
-  border-color: var(--accent-gold);
-  box-shadow: var(--shadow-glow);
+  border-color: var(--accent-primary);
+  box-shadow: var(--shadow-glow-primary);
+}
+
+.composer-sec-card.is-collapsed .sec-top-summary-bar {
+  margin-bottom: 0;
+  padding-bottom: 0;
+  border-bottom: none;
+}
+
+.sec-collapse-btn svg {
+  transition: transform var(--transition-fast);
+}
+
+.sec-collapse-btn[aria-expanded="false"] svg {
+  transform: rotate(-90deg);
+}
+
+.sec-name-input {
+  padding: 4px 10px;
+  border-radius: var(--radius-sm);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  font-weight: 800;
+  background: var(--accent-primary-soft);
+  color: var(--accent-primary);
+  border: 1px solid var(--border-strong);
+  min-width: 124px;
+  max-width: 230px;
+  transition: border-color var(--transition-fast), background var(--transition-fast), color var(--transition-fast);
+}
+
+.sec-name-input:hover {
+  border-color: var(--accent-primary);
+}
+
+.sec-name-input:focus {
+  background: var(--bg-input);
+  color: var(--text-primary);
+  border-color: var(--accent-primary);
+  outline: none;
+}
+
+.sec-name-input:focus-visible {
+  outline: 2px solid var(--accent-secondary);
+  outline-offset: 2px;
 }
 
 .sec-badge {
   padding: 4px 10px;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   font-size: 12px;
   font-weight: 800;
-  background: var(--accent-gold);
-  color: var(--text-on-accent);
+  background: var(--accent-primary);
+  color: var(--text-on-primary);
 }
 
 .sec-chord-play {
-  color: var(--accent-gold);
+  color: var(--accent-primary);
   cursor: pointer;
 }
 
@@ -1414,7 +1591,7 @@
   width: 100%;
 }
 
-/* --- Drum Sequencer --- */
+/* --- Tactile Drum Sequencer Pads --- */
 .drum-sequencer-grid {
   display: flex;
   flex-direction: column;
@@ -1447,11 +1624,20 @@
 .drum-step {
   height: 26px;
   min-width: 24px;
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   border: 1px solid var(--border-subtle);
-  background: var(--bg-subcard);
+  background: var(--bg-surface);
   cursor: pointer;
-  transition: all 0.08s ease;
+  transition: background var(--transition-fast), border-color var(--transition-fast), box-shadow var(--transition-fast), transform var(--transition-fast);
+}
+
+.drum-step:hover {
+  background: var(--bg-surface-hover);
+  border-color: var(--border-strong);
+}
+
+.drum-step:active {
+  transform: scale(0.95);
 }
 
 .drum-step.beat-start {
@@ -1459,15 +1645,16 @@
 }
 
 .drum-step.on {
-  background: var(--accent-gold);
-  border-color: var(--accent-gold);
+  background: var(--accent-primary);
+  border-color: var(--accent-primary);
+  box-shadow: var(--shadow-pad-active);
 }
 
 .drum-step.current {
-  box-shadow: 0 0 0 2px var(--accent-blue);
+  box-shadow: 0 0 0 2px var(--accent-secondary);
 }
 
-/* --- Module 11: Dedicated Jam Mode --- */
+/* --- Module 11: Dedicated Jam Mode & Teleprompter --- */
 .jam-picker-grid {
   display: flex;
   flex-wrap: wrap;
@@ -1500,7 +1687,7 @@
   flex-direction: column;
   justify-content: space-between;
   gap: 12px;
-  border-color: rgba(245, 158, 11, 0.35);
+  border-color: var(--border-strong);
 }
 
 .jam-now-top {
@@ -1520,11 +1707,11 @@
 }
 
 .jam-now-symbol {
-  font-size: 36px;
+  font-size: clamp(2.25rem, 4.5vw, 3rem);
   line-height: 1.05;
-  font-weight: 900;
-  color: var(--accent-gold);
+  font-weight: 800;
   letter-spacing: -0.02em;
+  color: var(--text-primary);
 }
 
 .jam-mini-diag {
@@ -1548,19 +1735,19 @@
   border-top: 1px solid var(--border-subtle);
 }
 
+/* Thin 4px Measure Progress Bar in accent-primary */
 .jam-progress-track {
   flex: 1;
-  height: 7px;
-  border-radius: 999px;
-  background: var(--bg-elevated);
+  height: 4px;
+  border-radius: var(--radius-full);
+  background: var(--bg-surface-hover);
   overflow: hidden;
-  border: 1px solid var(--border-subtle);
 }
 
 .jam-progress-fill {
   height: 100%;
-  background: linear-gradient(90deg, var(--accent-gold), var(--accent-green));
-  border-radius: 999px;
+  background: var(--accent-primary);
+  border-radius: var(--radius-full);
   transition: width 70ms linear;
 }
 
@@ -1576,20 +1763,33 @@
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
+  opacity: 0.45;
+  transition: opacity var(--transition-fast);
+}
+
+.jam-next-box:hover .jam-next-chord-row,
+.jam-stage-next:hover {
+  opacity: 0.85;
 }
 
 .jam-next-symbol {
-  font-size: 26px;
+  font-size: clamp(1.5rem, 3vw, 2rem);
   font-weight: 800;
+  letter-spacing: -0.02em;
   color: var(--text-primary);
 }
 
 .jam-coach-box {
   padding: 10px 12px;
   border-radius: var(--radius-sm);
-  background: var(--bg-card);
-  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  border: 1px solid var(--accent-secondary-soft);
   line-height: 1.45;
+}
+
+.jam-bpm-live {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
 }
 
 .jam-timeline-strip {
@@ -1614,22 +1814,22 @@
   border: 1px solid var(--border-subtle);
   color: var(--text-primary);
   cursor: pointer;
-  transition: border-color var(--transition), background var(--transition), box-shadow var(--transition);
+  transition: border-color var(--transition-fast), background var(--transition-fast), box-shadow var(--transition-fast);
 }
 
 .jam-ch-pill:hover {
   border-color: var(--border-strong);
-  background: var(--bg-elevated);
+  background: var(--bg-surface-hover);
 }
 
 .jam-ch-pill.active {
-  border-color: var(--accent-gold);
-  background: var(--accent-gold-soft);
-  box-shadow: var(--shadow-glow);
+  border-color: var(--accent-primary);
+  background: var(--accent-primary-soft);
+  box-shadow: var(--shadow-glow-primary);
 }
 
 .jam-ch-pill.active strong {
-  color: var(--accent-gold);
+  color: var(--accent-primary);
 }
 
 .jam-stage-banner {
@@ -1639,7 +1839,7 @@
   align-items: center;
   padding: 16px 20px;
   border-radius: var(--radius-lg);
-  background: var(--bg-card);
+  background: var(--bg-surface);
   border: 1px solid var(--border-strong);
   margin-bottom: 16px;
 }
@@ -1648,15 +1848,18 @@
   padding: 10px 14px;
   border-radius: var(--radius-sm);
   background: var(--bg-subcard);
-  border: 1px solid var(--border-subtle);
+  border: 1px solid var(--accent-secondary-soft);
 }
 
 .jam-stage-next {
   text-align: right;
+  opacity: 0.45;
+  transition: opacity var(--transition-fast);
 }
 
 .jam-stage-next .jam-next-chord-row {
   justify-content: flex-end;
+  opacity: 1;
 }
 
 /* --- Variable Cadence Stepper & Interactive Guitar Tablature (TAB / Riffs) --- */
@@ -1672,15 +1875,15 @@
 }
 
 .summary-tab-tag {
-  border-color: rgba(56, 189, 248, 0.45);
-  color: var(--accent-blue);
+  border-color: var(--accent-secondary-border);
+  color: var(--accent-secondary);
 }
 
 .composer-tab-card {
-  flex: 1 1 280px;
-  min-width: min(260px, 100%);
-  max-width: 420px;
-  border-color: rgba(56, 189, 248, 0.32);
+  flex: 1 1 320px;
+  min-width: min(300px, 100%);
+  max-width: 460px;
+  border-color: var(--accent-secondary-border);
 }
 
 .tab-card-title {
@@ -1702,6 +1905,7 @@
   padding: 8px 10px;
   overflow-x: auto;
   font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
   font-size: 12px;
 }
 
@@ -1722,7 +1926,7 @@
 .tab-str-lbl {
   width: 14px;
   font-weight: 800;
-  color: var(--accent-gold);
+  color: var(--accent-primary);
   text-align: center;
   flex-shrink: 0;
 }
@@ -1742,10 +1946,10 @@
   min-width: 26px;
   padding: 1px 3px;
   text-align: center;
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   color: var(--text-muted);
   font-weight: 600;
-  transition: background 0.1s ease, color 0.1s ease;
+  transition: background var(--transition-fast), color var(--transition-fast);
 }
 
 .tab-prev-cell.has-note {
@@ -1754,12 +1958,13 @@
 }
 
 .tab-prev-cell.is-pm {
-  color: #ea580c;
+  color: var(--accent-pm);
 }
 
 .tab-prev-cell.is-now {
-  background: var(--accent-gold);
-  color: var(--text-on-accent);
+  background: var(--accent-primary-soft);
+  border-left: 2px solid var(--accent-primary);
+  color: var(--accent-primary);
   font-weight: 900;
 }
 
@@ -1767,7 +1972,7 @@
 .tab-editor-panel {
   margin-top: 14px;
   padding: 14px;
-  border-color: rgba(56, 189, 248, 0.4);
+  border-color: var(--accent-secondary-border);
 }
 
 .tab-editor-title-wrap {
@@ -1800,6 +2005,7 @@
   width: 44px;
   text-align: center;
   font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
   font-weight: 800;
   font-size: 12px;
   flex-shrink: 0;
@@ -1835,40 +2041,46 @@
   align-items: center;
   gap: 5px;
   padding: 3px 9px;
-  border-radius: 999px;
+  border-radius: var(--radius-full);
   font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
   font-size: 11px;
   font-weight: 800;
 }
 
-.te-rec-status[hidden] {
-  display: none;
-}
-
 .te-rec-status.is-note {
-  background: rgba(239, 68, 68, 0.16);
-  border: 1px solid var(--accent-red);
-  color: var(--accent-red);
+  background: var(--status-danger-soft);
+  border: 1px solid var(--status-danger);
+  color: var(--status-danger);
 }
 
 .te-rec-status.is-gap {
-  background: rgba(245, 158, 11, 0.18);
-  border: 1px solid var(--accent-gold);
-  color: var(--accent-gold);
+  background: var(--accent-primary-soft);
+  border: 1px solid var(--accent-primary);
+  color: var(--accent-primary);
 }
 
 .tab-m-str-lbl {
-  color: var(--accent-gold);
-  background: var(--bg-card);
+  color: var(--accent-primary);
+  background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   padding: 5px 0;
 }
 
+/* Subtle horizontal string line behind TAB grid cells */
 .tab-m-cells {
   display: flex;
   align-items: center;
   gap: 4px;
+  background-image: linear-gradient(var(--border-subtle), var(--border-subtle));
+  background-size: 100% 1px;
+  background-position: center;
+  background-repeat: no-repeat;
+}
+
+.tab-m-row:first-child .tab-m-cells {
+  background-image: none;
 }
 
 .tab-range-bar {
@@ -1879,7 +2091,7 @@
   padding: 8px 10px;
   margin-bottom: 10px;
   border-radius: var(--radius-sm);
-  background: var(--bg-card);
+  background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
 }
 
@@ -1908,41 +2120,38 @@
   align-items: stretch;
   gap: 2px;
   padding: 4px 3px;
-  border-radius: 6px;
-  background: var(--bg-card);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
   color: var(--text-secondary);
   font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
   cursor: pointer;
   user-select: none;
-  transition: border-color var(--transition), background var(--transition), color var(--transition);
+  transition: border-color var(--transition-fast), background var(--transition-fast), color var(--transition-fast);
 }
 
 .tab-col-hdr:hover {
-  border-color: var(--accent-gold);
-}
-
-.tab-col-hdr:focus-visible {
-  border-color: var(--accent-gold);
-  outline: 2px solid var(--accent-gold);
-  outline-offset: 2px;
+  border-color: var(--accent-primary);
 }
 
 .tab-col-hdr.selected {
-  border-color: var(--accent-blue);
-  background: rgba(56, 189, 248, 0.14);
+  border-color: var(--accent-secondary);
+  background: var(--accent-secondary-soft);
   color: var(--text-primary);
 }
 
 .tab-col-hdr.in-range {
-  border-color: rgba(56, 189, 248, 0.65);
-  background: rgba(56, 189, 248, 0.16);
+  border-color: var(--accent-secondary-border);
+  background: var(--accent-secondary-soft);
 }
 
+/* Synchronized TAB Playhead: vertical line in accent-primary + translucent accent-primary-soft */
 .tab-col-hdr.is-now {
-  border-color: var(--accent-gold);
-  background: var(--accent-gold-soft);
-  color: var(--accent-gold);
+  border-color: var(--accent-primary);
+  border-left: 2px solid var(--accent-primary);
+  background: var(--accent-primary-soft);
+  color: var(--accent-primary);
 }
 
 .tab-col-num-lbl {
@@ -1960,36 +2169,37 @@
   width: 100%;
   padding: 2px 2px;
   font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
   font-size: 10px;
   font-weight: 800;
   color: var(--text-primary);
   background: var(--bg-input);
   border: 1px solid var(--border-subtle);
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   text-align: center;
-  transition: border-color var(--transition), background var(--transition), color var(--transition);
+  transition: border-color var(--transition-fast), background var(--transition-fast), color var(--transition-fast);
 }
 
 .tab-col-hdr:hover .tab-col-dur-pill {
-  border-color: rgba(245, 158, 11, 0.45);
-  color: var(--accent-gold);
+  border-color: var(--accent-primary-border);
+  color: var(--accent-primary);
 }
 
 .tab-col-dur-pill.is-custom {
-  border-color: rgba(56, 189, 248, 0.55);
-  color: var(--accent-blue);
-  background: rgba(56, 189, 248, 0.12);
+  border-color: var(--accent-secondary-border);
+  color: var(--accent-secondary);
+  background: var(--accent-secondary-soft);
 }
 
 .tab-col-hdr.is-recording {
-  border-color: var(--accent-red);
-  background: rgba(239, 68, 68, 0.16);
+  border-color: var(--status-danger);
+  background: var(--status-danger-soft);
 }
 
 .tab-col-dur-pill.is-recording {
-  border-color: var(--accent-red);
-  background: var(--accent-red);
-  color: #ffffff;
+  border-color: var(--status-danger);
+  background: var(--status-danger);
+  color: var(--text-on-danger);
 }
 
 .tab-col-gap-pill {
@@ -2001,72 +2211,73 @@
   line-height: 1;
   padding: 2px 3px;
   font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
   font-size: 10px;
   font-weight: 800;
   color: var(--text-muted);
-  background: rgba(148, 163, 184, 0.1);
+  background: var(--bg-subcard);
   border: 1px solid var(--border-subtle);
-  border-radius: 5px;
+  border-radius: var(--radius-sm);
   text-align: center;
   cursor: pointer;
   opacity: 0.78;
-  transition: border-color var(--transition), background var(--transition), color var(--transition), opacity var(--transition);
+  transition: border-color var(--transition-fast), background var(--transition-fast), color var(--transition-fast), opacity var(--transition-fast);
 }
 
 .tab-col-gap-pill:hover {
   opacity: 1;
-  border-color: rgba(245, 158, 11, 0.45);
-  color: var(--accent-gold);
+  border-color: var(--accent-primary-border);
+  color: var(--accent-primary);
 }
 
 .tab-col-gap-pill.has-gap {
   opacity: 1;
-  border-color: rgba(245, 158, 11, 0.5);
-  color: var(--accent-gold);
-  background: rgba(245, 158, 11, 0.12);
+  border-color: var(--accent-primary-border);
+  color: var(--accent-primary);
+  background: var(--accent-primary-soft);
 }
 
 .tab-col-gap-pill.has-gap:hover {
-  border-color: var(--accent-red);
-  color: var(--accent-red);
-  background: rgba(239, 68, 68, 0.12);
+  border-color: var(--status-danger);
+  color: var(--status-danger);
+  background: var(--status-danger-soft);
 }
 
 .tab-col-hdr.is-recording-gap {
-  border-color: var(--accent-gold);
-  background: rgba(245, 158, 11, 0.16);
+  border-color: var(--accent-primary);
+  background: var(--accent-primary-soft);
 }
 
 .tab-col-gap-pill.is-recording-gap {
   opacity: 1;
-  border-color: var(--accent-gold);
-  background: var(--accent-gold);
-  color: var(--text-on-accent);
+  border-color: var(--accent-primary);
+  background: var(--accent-primary);
+  color: var(--text-on-primary);
 }
 
 .tab-col-hdr.is-next-target {
-  border-color: var(--accent-blue);
+  border-color: var(--accent-secondary);
   border-style: dashed;
-  background: rgba(56, 189, 248, 0.14);
+  background: var(--accent-secondary-soft);
   color: var(--text-primary);
 }
 
-.tab-pm-tag { font-size: 10px; font-weight: 900; color: #ea580c; line-height: 1; }
+.tab-pm-tag { font-size: 10px; font-weight: 900; color: var(--accent-pm); line-height: 1; }
 
 .tab-cell-input {
   width: 62px;
   height: 32px;
   padding: 0 2px;
   text-align: center;
-  border-radius: 6px;
-  background: var(--bg-card);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
   color: var(--text-primary);
   font-family: var(--font-mono);
-  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
   font-weight: 700;
-  outline: none;
-  transition: border-color var(--transition), background var(--transition), color var(--transition);
+  transition: border-color var(--transition-fast), background var(--transition-fast), color var(--transition-fast), outline-color var(--transition-fast);
 }
 
 .tab-cell-input::placeholder {
@@ -2076,43 +2287,47 @@
 
 .tab-cell-input:hover {
   border-color: var(--border-strong);
-  background: var(--bg-elevated);
+  background: var(--bg-surface-hover);
 }
 
 .tab-cell-input.has-note {
-  background: var(--bg-elevated);
+  background: var(--bg-surface-hover);
   border-color: var(--border-strong);
   font-weight: 800;
 }
 
 .tab-cell-input.is-pm {
-  color: #ea580c;
-  border-color: rgba(234, 88, 12, 0.45);
+  color: var(--accent-pm);
+  border-color: var(--accent-pm-border);
 }
 
 .tab-cell-input.in-range {
-  background: rgba(56, 189, 248, 0.10);
-  border-color: rgba(56, 189, 248, 0.42);
+  background: var(--accent-secondary-soft);
+  border-color: var(--accent-secondary-border);
 }
 
+/* Active TAB cell highlighted with outline 1.5px solid var(--accent-secondary) */
 .tab-cell-input.selected,
 .tab-cell-input:focus {
-  border-color: var(--accent-gold);
-  box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.32);
-  color: var(--accent-gold);
+  outline: 1.5px solid var(--accent-secondary);
+  outline-offset: -1px;
+  border-color: var(--accent-secondary);
+  color: var(--accent-secondary);
 }
 
+/* Synchronized TAB playhead vertical line + translucent primary background */
 .tab-cell-input.is-now {
-  background: var(--accent-gold);
-  border-color: var(--accent-gold);
-  color: var(--text-on-accent);
+  background: var(--accent-primary-soft);
+  border-color: var(--accent-primary-border);
+  border-left: 2px solid var(--accent-primary);
+  color: var(--accent-primary);
 }
 
 .tab-inspector-box {
   margin-top: 10px;
   padding: 12px;
   border-radius: var(--radius-sm);
-  background: var(--bg-card);
+  background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
 }
 
@@ -2139,23 +2354,880 @@
   border: 1px solid var(--border-subtle);
   color: var(--text-primary);
   font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
   font-size: 12.5px;
   line-height: 1.48;
   white-space: pre;
   overflow-x: auto;
-  transition: border-color var(--transition);
+  transition: border-color var(--transition-fast);
 }
 
 .tab-ascii-editor:focus {
-  border-color: var(--accent-gold);
+  border-color: var(--accent-secondary);
 }
 
 .pb-humanize-btn {
   white-space: nowrap;
 }
 
+/* --- Cifra Club-Style Lyrics & Chords (Composer + Stage Mode) --- */
+.composer-lyrics-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.cs-card-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.cs-card-title-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.cs-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.cs-tool-cluster {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.cs-insert-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 8px 10px;
+  background: var(--bg-subcard);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+}
+
+.cs-insert-chord {
+  font-family: var(--font-mono);
+  font-weight: 700;
+  color: var(--accent-primary);
+}
+
+.cs-insert-tag {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--accent-secondary);
+}
+
+.cs-workspace {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 14px;
+  align-items: stretch;
+}
+
+.cs-workspace.mode-split {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+}
+
+.cs-editor-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.cs-editor-textarea {
+  width: 100%;
+  min-height: clamp(480px, 62vh, 720px);
+  resize: vertical;
+  padding: 14px 16px;
+  border-radius: var(--radius-md);
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: 14px;
+  line-height: 1.55;
+  white-space: pre;
+  overflow: auto;
+  tab-size: 4;
+  transition: border-color var(--transition-fast);
+}
+
+.cs-workspace.mode-edit .cs-editor-textarea {
+  min-height: clamp(540px, 70vh, 820px);
+}
+
+.cs-editor-textarea:focus {
+  border-color: var(--accent-secondary);
+}
+
+.cs-editor-hint {
+  line-height: 1.4;
+}
+
+.cs-preview-pane {
+  min-width: 0;
+  min-height: clamp(480px, 62vh, 720px);
+  max-height: 75vh;
+  overflow: auto;
+  padding: 16px 18px;
+  border-radius: var(--radius-md);
+  background: var(--bg-subcard);
+  border: 1px solid var(--border-subtle);
+}
+
+.cs-workspace.mode-view .cs-preview-pane {
+  max-height: none;
+}
+
+.cs-sheet-view {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.5;
+  color: var(--text-primary);
+  min-width: max-content;
+}
+
+.cs-line {
+  white-space: pre;
+}
+
+.cs-line-blank {
+  height: 0.9em;
+  line-height: 0.9;
+}
+
+.cs-line-section {
+  margin-top: 12px;
+  margin-bottom: 4px;
+  font-weight: 800;
+}
+
+.cs-line-section:first-child {
+  margin-top: 0;
+}
+
+.cs-section {
+  color: var(--accent-secondary);
+  font-weight: 800;
+}
+
+.cs-section.cs-section-interactive {
+  display: inline-block;
+  padding: 1px 5px;
+  margin: -1px -5px;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  transition: background var(--transition-fast), color var(--transition-fast);
+}
+
+.cs-section.cs-section-interactive:hover,
+.cs-section.cs-section-interactive:focus-visible {
+  background: var(--accent-secondary-soft);
+  text-decoration: underline;
+}
+
+.cs-section.has-custom-cadence {
+  background: var(--accent-secondary-soft);
+  border-bottom: 2px dotted var(--accent-secondary);
+}
+
+.cs-section-chords {
+  font-weight: 800;
+}
+
+.cs-line-chords {
+  margin-top: 4px;
+  line-height: 1.3;
+  color: var(--accent-primary);
+  font-weight: 800;
+}
+
+.cs-line-lyric {
+  color: var(--text-primary);
+  line-height: 1.55;
+}
+
+.cs-chord {
+  display: inline;
+  padding: 0;
+  margin: 0;
+  border: none;
+  background: transparent;
+  font: inherit;
+  font-weight: 800;
+  color: var(--accent-primary);
+  cursor: pointer;
+  border-radius: 3px;
+  transition: background var(--transition-fast), color var(--transition-fast);
+}
+
+.cs-chord.has-custom-cadence {
+  border-bottom: 2px dotted var(--accent-primary);
+}
+
+.cs-chord:hover {
+  background: var(--accent-primary-soft);
+  text-decoration: underline;
+}
+
+.cs-chord-static {
+  color: var(--accent-primary);
+  font-weight: 800;
+}
+
+.cs-chord.is-playing,
+.cs-chord-static.is-playing {
+  background: var(--accent-primary);
+  color: var(--text-on-primary);
+  box-shadow: var(--shadow-pad-active);
+  border-radius: 3px;
+}
+
+.cs-line-meta {
+  font-family: var(--font-sans);
+  font-size: 0.85em;
+  color: var(--text-secondary);
+  margin-bottom: 2px;
+}
+
+.cs-meta-key {
+  color: var(--accent-secondary);
+  font-weight: 700;
+}
+
+.cs-meta-val {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.cs-line-sublabel {
+  font-family: var(--font-sans);
+  font-size: 0.8em;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+  margin-top: 10px;
+  margin-bottom: 3px;
+}
+
+.cs-line-lyric.is-active-line {
+  background: var(--accent-primary-soft);
+  border-left: 3px solid var(--accent-primary);
+  padding-left: 6px;
+  margin-left: -9px;
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+}
+
+.cs-lyric-seg {
+  display: inline;
+  transition: color var(--transition-fast), background var(--transition-fast);
+}
+
+.cs-lyric-seg[data-cs-hover-chord]:hover {
+  background: var(--accent-primary-soft);
+  border-radius: 3px;
+  cursor: pointer;
+}
+
+.cs-lyric-seg.is-active-seg {
+  font-weight: 800;
+}
+
+.cs-lyric-seg.is-sweeping {
+  background-image: linear-gradient(90deg, var(--accent-primary) 0%, var(--accent-primary) 50%, var(--text-primary) 50%, var(--text-primary) 100%);
+  background-size: 200% 100%;
+  background-position: 100% 0;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  animation: sweepColorLR var(--sweep-dur, 2000ms) linear var(--sweep-delay, 0ms) forwards;
+}
+
+.cs-lyric-seg.is-swept {
+  color: var(--accent-primary);
+  font-weight: 700;
+}
+
+/* Embedded ASCII Tablature Blocks inside Chord Sheet */
+.cs-tab-block {
+  margin: 8px 0 12px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+  overflow-x: auto;
+  transition: border-color var(--transition-fast), box-shadow var(--transition-fast);
+}
+
+.cs-tab-block.is-playing {
+  border-color: var(--accent-primary);
+  box-shadow: var(--shadow-glow-primary);
+}
+
+.cs-tab-ctx {
+  margin-top: 0;
+  margin-bottom: 6px;
+}
+
+.cs-tab-body {
+  position: relative;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.4;
+  min-width: max-content;
+}
+
+.cs-tab-play-btn {
+  margin-bottom: 6px;
+}
+
+.cs-tab-line {
+  white-space: pre;
+  color: var(--text-muted);
+}
+
+.cs-tab-str {
+  color: var(--accent-primary);
+  font-weight: 800;
+}
+
+.cs-tab-pipe {
+  color: var(--text-muted);
+}
+
+.cs-tab-note {
+  color: var(--text-primary);
+  font-weight: 800;
+}
+
+/* Sticky Stage Mode Cifra Teleprompter HUD */
+.stage-cifra-hud {
+  position: sticky;
+  top: 0;
+  z-index: 12;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 18px;
+  align-items: center;
+  padding: 14px 18px;
+  margin-bottom: 16px;
+  border-radius: var(--radius-lg);
+  background: var(--bg-elevated);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-card);
+}
+
+.stage-hud-now {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 190px;
+}
+
+.stage-hud-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.stage-hud-chord-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.stage-hud-chord {
+  font-size: clamp(1.75rem, 3.2vw, 2.5rem);
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  line-height: 1.05;
+  color: var(--accent-primary);
+}
+
+.stage-hud-diagram {
+  width: 82px;
+  flex-shrink: 0;
+}
+
+.stage-hud-diagram .chord-svg-vertical {
+  max-width: 82px;
+}
+
+.stage-hud-tab-pill {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}
+
+.stage-hud-progress {
+  height: 4px;
+  width: 100%;
+  border-radius: var(--radius-full);
+  background: var(--bg-surface-hover);
+  overflow: hidden;
+}
+
+.stage-hud-progress-fill {
+  height: 100%;
+  width: 100%;
+  background: var(--accent-primary);
+  transform-origin: left center;
+  transform: scaleX(0);
+}
+
+.stage-hud-progress-fill.running {
+  animation: sweepFillLR var(--sweep-dur, 2000ms) linear forwards;
+}
+
+.stage-hud-teleprompter {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: 0 12px;
+  border-left: 1px solid var(--border-subtle);
+  border-right: 1px solid var(--border-subtle);
+}
+
+.stage-hud-lyric-now {
+  font-size: clamp(1.1rem, 2.1vw, 1.45rem);
+  font-weight: 700;
+  line-height: 1.38;
+  color: var(--text-primary);
+}
+
+.hud-lyric-lead {
+  font-size: 0.78em;
+  font-weight: 500;
+  color: var(--text-muted);
+  margin-bottom: 3px;
+}
+
+.hud-lyric-active {
+  display: inline;
+  color: var(--accent-primary);
+  font-weight: 800;
+}
+
+.hud-lyric-active.is-sweeping {
+  background-image: linear-gradient(90deg, var(--accent-primary) 0%, var(--accent-primary) 50%, var(--text-primary) 50%, var(--text-primary) 100%);
+  background-size: 200% 100%;
+  background-position: 100% 0;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  animation: sweepColorLR var(--sweep-dur, 2000ms) linear var(--sweep-delay, 0ms) forwards;
+}
+
+.hud-lyric-held {
+  color: var(--accent-primary);
+  font-weight: 800;
+}
+
+.hud-lyric-carry {
+  margin-top: 2px;
+}
+
+.hud-lyric-inst {
+  color: var(--accent-secondary);
+  font-weight: 700;
+}
+
+.stage-hud-lyric-next {
+  margin-top: 6px;
+  font-size: 13.5px;
+  color: var(--text-secondary);
+  opacity: 0.65;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.stage-hud-next {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  min-width: 96px;
+  opacity: 0.6;
+}
+
+.stage-hud-next-chord {
+  font-size: clamp(1.25rem, 2.2vw, 1.7rem);
+  font-weight: 800;
+  color: var(--text-primary);
+  text-align: right;
+}
+
+.cs-empty {
+  padding: 20px 8px;
+  line-height: 1.55;
+}
+
+/* Floating Chord Shape Popover on Lyric / Chord Hover */
+.cs-hover-popover {
+  position: fixed;
+  z-index: 120;
+  pointer-events: none;
+  width: 196px;
+  padding: 10px 10px 8px;
+  border-radius: var(--radius-md);
+  background: var(--bg-elevated);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-modal);
+  color: var(--text-primary);
+  text-align: center;
+}
+
+.cs-popover-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 4px;
+}
+
+.cs-popover-sym {
+  font-family: var(--font-mono);
+  font-size: 14px;
+  font-weight: 800;
+  color: var(--accent-primary);
+}
+
+.cs-popover-meta {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.cs-hover-popover .chord-svg-vertical {
+  max-width: 148px;
+  margin: 0 auto;
+}
+
+.cs-popover-foot {
+  margin-top: 4px;
+  font-size: 10.5px;
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Interactive Section & Chord Strumming Hover Popover */
+.cs-hover-popover.is-interactive.is-strum-popover {
+  pointer-events: auto;
+  width: min(410px, calc(100vw - 24px));
+  padding: 12px 14px;
+  text-align: left;
+  border-radius: var(--radius-lg);
+}
+
+.csp-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.csp-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.csp-hint {
+  margin: 0 0 8px;
+  line-height: 1.4;
+}
+
+.csp-chord-mini-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 6px 8px;
+  margin-bottom: 10px;
+  border-radius: var(--radius-md);
+  background: var(--bg-subcard);
+  border: 1px solid var(--border-subtle);
+}
+
+.csp-chord-mini-svg {
+  width: 78px;
+  flex-shrink: 0;
+}
+
+.csp-chord-mini-svg .chord-svg-vertical {
+  max-width: 78px;
+}
+
+.csp-chord-mini-info {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1;
+}
+
+.csp-shape-stepper {
+  margin-top: 4px;
+  max-width: 120px;
+}
+
+.csp-strum-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.csp-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.csp-preset-sel {
+  flex: 1 1 140px;
+  min-width: 0;
+}
+
+.csp-stepper {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-wrap: nowrap;
+}
+
+.csp-strum-grid {
+  display: grid;
+  grid-template-columns: repeat(var(--ms-cols, 8), minmax(34px, 1fr));
+  gap: 5px;
+}
+
+.csp-step-btn {
+  padding: 5px 2px;
+  gap: 2px;
+}
+
+.csp-step-btn .strum-code-lbl {
+  font-size: 9px;
+}
+
+.csp-step-btn.is-now {
+  border-color: var(--accent-primary);
+  background: var(--accent-primary-soft);
+  box-shadow: var(--shadow-pad-active);
+}
+
+.csp-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding-top: 4px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.cs-dict-wrap {
+  padding-top: 10px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.cs-dict-head {
+  margin-bottom: 10px;
+}
+
+.cs-dict-strip {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(182px, 1fr));
+  gap: 12px;
+}
+
+.cs-dict-card {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 10px;
+  border-radius: var(--radius-md);
+  background: var(--bg-subcard);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+  transition: border-color var(--transition-fast), background var(--transition-fast);
+}
+
+.cs-dict-card:hover {
+  border-color: var(--border-strong);
+  background: var(--bg-surface-hover);
+}
+
+.cs-dict-card.active {
+  border-color: var(--accent-primary);
+  background: var(--accent-primary-soft);
+}
+
+.cs-dict-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.cs-dict-play {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  cursor: pointer;
+  border-radius: var(--radius-sm);
+  padding: 2px;
+  transition: transform var(--transition-fast);
+}
+
+.cs-dict-play:hover {
+  transform: scale(1.02);
+}
+
+.cs-dict-play:active {
+  transform: scale(0.98);
+}
+
+.cs-dict-symbol {
+  font-family: var(--font-mono);
+  font-size: 14px;
+  font-weight: 800;
+  color: var(--accent-primary);
+}
+
+.cs-dict-card .chord-svg-vertical {
+  max-width: 158px;
+}
+
+.cs-dict-cadence-sel {
+  width: 100%;
+  margin-top: 2px;
+}
+
+.cs-dict-stepper {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  padding: 3px 4px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+}
+
+.cs-dict-stepper .btn-icon-xs {
+  width: 24px;
+  height: 24px;
+}
+
+.cs-dict-label {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  text-align: center;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.stage-content-layout {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  min-width: 0;
+}
+
+.stage-content-layout.is-split-all {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr);
+  gap: 18px;
+  align-items: start;
+}
+
+.stage-content-layout.is-split-all .stage-lyrics-block,
+.stage-content-layout.is-split-all .stage-sections-wrap {
+  max-height: calc(100vh - 148px);
+  overflow-y: auto;
+  overflow-x: hidden;
+  min-width: 0;
+}
+
+.stage-content-layout.is-split-all .stage-chords-grid {
+  flex-wrap: wrap;
+  overflow-x: visible;
+}
+
+.stage-content-layout.is-split-all .stage-chord-card {
+  flex: 1 1 180px;
+  max-width: 240px;
+}
+
+.stage-lyrics-block {
+  padding: 18px 20px;
+  border-radius: var(--radius-lg);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  overflow: visible;
+}
+
+.stage-lyrics-sheet-scroll {
+  overflow-x: auto;
+  min-width: 0;
+}
+
 /* Responsive adjustments */
 @media (max-width: 1120px) {
+  .cs-workspace.mode-split,
+  .stage-content-layout.is-split-all {
+    grid-template-columns: 1fr;
+  }
+  .stage-content-layout.is-split-all .stage-lyrics-block,
+  .stage-content-layout.is-split-all .stage-sections-wrap {
+    max-height: none;
+    overflow-y: visible;
+  }
+  .stage-cifra-hud {
+    grid-template-columns: 1fr;
+    gap: 12px;
+  }
+  .stage-hud-teleprompter {
+    border-left: none;
+    border-right: none;
+    border-top: 1px solid var(--border-subtle);
+    border-bottom: 1px solid var(--border-subtle);
+    padding: 10px 0;
+  }
+  .stage-hud-next {
+    align-items: flex-start;
+  }
   .chord-views-clean {
     grid-template-columns: 1fr;
   }

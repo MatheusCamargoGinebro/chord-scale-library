@@ -1,7 +1,8 @@
 /**
- * Interactive SVG Circle of Fifths
+ * Interactive SVG Circle of Fifths — Tactile Studio Theme
  * Outer Ring: Major Keys | Inner Ring: Relative Minor Keys
- * Highlights diatonic chords around the selected Major OR Minor key with full keyboard support.
+ * Token-driven Dark/Light parity, var(--bg-canvas) 2px wedge spacing,
+ * and opacity recession (0.35) for out-of-key wedges with smooth transitions.
  */
 
 import { Theory } from '../core/theory.js';
@@ -9,6 +10,7 @@ import { AudioEngine } from '../audio/audioEngine.js';
 import { escapeHtml } from '../core/sanitize.js';
 
 export function renderCircleOfFifths(container, { selectedRootPc = 0, selectedQuality = 'maj', onSelectKey = null, id = 'cof-svg' } = {}) {
+  if (!container) return null;
   const items = Theory.getCircleOfFifths();
   const cx = 190;
   const cy = 190;
@@ -26,25 +28,6 @@ export function renderCircleOfFifths(container, { selectedRootPc = 0, selectedQu
   const mod12 = (n) => ((n % 12) + 12) % 12;
   const ivIdx = mod12(activeIdx - 1);
   const vIdx = mod12(activeIdx + 1);
-
-  const isLight = typeof document !== 'undefined' && document.documentElement.getAttribute('data-theme') === 'light';
-  const palette = isLight
-    ? {
-        majFill: '#f1f5f9', majStroke: '#cbd5e1', majText: '#0f172a',
-        majNeighborFill: '#dbeafe', majNeighborStroke: '#0284c7', majNeighborText: '#0c4a6e',
-        minFill: '#e2e8f0', minStroke: '#cbd5e1', minText: '#334155',
-        minNeighborFill: '#e0e7ff', minNeighborStroke: '#2563eb', minNeighborText: '#1e3a8a',
-        hubFill: '#ffffff', hubStroke: '#cbd5e1', hubSub: '#334155', hubDetail: '#475569',
-        roleNeighbor: '#0369a1', roleMinNeighbor: '#1d4ed8',
-      }
-    : {
-        majFill: '#162032', majStroke: '#283548', majText: '#e2e8f0',
-        majNeighborFill: '#1e3a5f', majNeighborStroke: '#38bdf8', majNeighborText: '#f8fafc',
-        minFill: '#0f172a', minStroke: '#1e293b', minText: '#94a3b8',
-        minNeighborFill: '#172554', minNeighborStroke: '#3b82f6', minNeighborText: '#cbd5e1',
-        hubFill: '#0b1120', hubStroke: '#334155', hubSub: '#cbd5e1', hubDetail: '#94a3b8',
-        roleNeighbor: '#38bdf8', roleMinNeighbor: '#93c5fd',
-      };
 
   const polar = (r, deg) => {
     const rad = ((deg - 90) * Math.PI) / 180;
@@ -68,23 +51,21 @@ export function renderCircleOfFifths(container, { selectedRootPc = 0, selectedQu
 
     const isSelectedSlice = i === activeIdx;
     const isNeighbor = i === ivIdx || i === vIdx;
+    const inField = isSelectedSlice || isNeighbor;
+    const outsideClass = inField ? '' : ' is-outside';
 
     // Outer Major Wedge
-    let majFill = palette.majFill;
-    let majStroke = palette.majStroke;
-    let majText = palette.majText;
+    let majFill = 'var(--cof-maj-fill)';
+    let majText = 'var(--text-primary)';
     if (isSelectedSlice && !isMinorSel) {
-      majFill = '#f59e0b';
-      majStroke = '#fbbf24';
-      majText = '#090d16';
+      majFill = 'var(--accent-primary)';
+      majText = 'var(--fretboard-root-text)';
     } else if (isSelectedSlice && isMinorSel) {
-      majFill = '#1d4ed8';
-      majStroke = '#60a5fa';
-      majText = '#ffffff';
+      majFill = 'var(--cof-relative-fill)';
+      majText = 'var(--cof-relative-text)';
     } else if (isNeighbor) {
-      majFill = palette.majNeighborFill;
-      majStroke = palette.majNeighborStroke;
-      majText = palette.majNeighborText;
+      majFill = 'var(--cof-maj-neighbor-fill)';
+      majText = 'var(--text-primary)';
     }
 
     const majPos = polar((rOuter + rMid) / 2, midA);
@@ -93,45 +74,45 @@ export function renderCircleOfFifths(container, { selectedRootPc = 0, selectedQu
       ? (isSelectedSlice ? 'I' : i === ivIdx ? 'IV' : i === vIdx ? 'V' : '')
       : (isSelectedSlice ? 'bIII' : i === ivIdx ? 'bVI' : i === vIdx ? 'bVII' : '');
 
-    svg += `<g class="cof-wedge" tabindex="0" role="button" aria-label="Tonalidade ${escapeHtml(item.major)} Maior (${escapeHtml(item.accidentals)})" aria-pressed="${isSelectedSlice && !isMinorSel}" data-pc="${item.majorPc}" data-quality="maj" style="cursor:pointer;">`;
-    svg += `<path d="${wedgePath(rMid, rOuter, a1, a2)}" fill="${majFill}" stroke="${majStroke}" stroke-width="1.5"/>`;
-    svg += `<text x="${majPos.x.toFixed(1)}" y="${(majPos.y + 4).toFixed(1)}" fill="${majText}" font-size="14" font-weight="800" text-anchor="middle" font-family="Inter, sans-serif">${escapeHtml(item.major)}</text>`;
+    svg += `<g class="cof-wedge${outsideClass}" tabindex="0" role="button" aria-label="Tonalidade ${escapeHtml(item.major)} Maior (${escapeHtml(item.accidentals)})" aria-pressed="${isSelectedSlice && !isMinorSel}" data-pc="${item.majorPc}" data-quality="maj" style="cursor:pointer;">`;
+    svg += `<path d="${wedgePath(rMid, rOuter, a1, a2)}" fill="${majFill}" stroke="var(--bg-canvas)" stroke-width="2"/>`;
+    svg += `<text x="${majPos.x.toFixed(1)}" y="${(majPos.y + 4).toFixed(1)}" fill="${majText}" font-size="14" font-weight="800" text-anchor="middle" font-family="var(--font-sans)">${escapeHtml(item.major)}</text>`;
     if (majRole) {
-      const roleColor = isSelectedSlice ? (isMinorSel ? '#dbeafe' : '#090d16') : palette.roleNeighbor;
-      svg += `<text x="${accPos.x.toFixed(1)}" y="${(accPos.y + 3).toFixed(1)}" fill="${roleColor}" font-size="9" font-weight="800" text-anchor="middle" font-family="JetBrains Mono, monospace">${majRole}</text>`;
+      const roleColor = isSelectedSlice
+        ? (isMinorSel ? 'var(--cof-relative-text)' : 'var(--fretboard-root-text)')
+        : 'var(--accent-secondary)';
+      svg += `<text x="${accPos.x.toFixed(1)}" y="${(accPos.y + 3).toFixed(1)}" fill="${roleColor}" font-size="9" font-weight="800" text-anchor="middle" font-family="var(--font-mono)">${majRole}</text>`;
     }
     svg += `</g>`;
 
     // Inner Minor Wedge
-    let minFill = palette.minFill;
-    let minStroke = palette.minStroke;
-    let minText = palette.minText;
+    let minFill = 'var(--cof-min-fill)';
+    let minText = 'var(--text-secondary)';
     const minRole = isMinorSel
       ? (isSelectedSlice ? 'i' : i === ivIdx ? 'iv' : i === vIdx ? 'v' : '')
       : (isSelectedSlice ? 'vi' : i === ivIdx ? 'ii' : i === vIdx ? 'iii' : '');
 
     if (isSelectedSlice && isMinorSel) {
-      minFill = '#f59e0b';
-      minStroke = '#fbbf24';
-      minText = '#090d16';
+      minFill = 'var(--accent-primary)';
+      minText = 'var(--fretboard-root-text)';
     } else if (isSelectedSlice) {
-      minFill = '#1d4ed8';
-      minStroke = '#60a5fa';
-      minText = '#ffffff';
+      minFill = 'var(--cof-relative-fill)';
+      minText = 'var(--cof-relative-text)';
     } else if (isNeighbor) {
-      minFill = palette.minNeighborFill;
-      minStroke = palette.minNeighborStroke;
-      minText = palette.minNeighborText;
+      minFill = 'var(--cof-min-neighbor-fill)';
+      minText = 'var(--text-primary)';
     }
 
     const minPos = polar((rMid + rInner) / 2, midA);
-    svg += `<g class="cof-wedge" tabindex="0" role="button" aria-label="Tonalidade ${escapeHtml(item.minor)} Menor (${escapeHtml(item.accidentals)})" aria-pressed="${isSelectedSlice && isMinorSel}" data-pc="${item.minorPc}" data-quality="min" style="cursor:pointer;">`;
-    svg += `<path d="${wedgePath(rInner, rMid, a1, a2)}" fill="${minFill}" stroke="${minStroke}" stroke-width="1.4"/>`;
-    svg += `<text x="${minPos.x.toFixed(1)}" y="${(minPos.y + 3).toFixed(1)}" fill="${minText}" font-size="11" font-weight="700" text-anchor="middle" font-family="Inter, sans-serif">${escapeHtml(item.minor)}</text>`;
+    svg += `<g class="cof-wedge${outsideClass}" tabindex="0" role="button" aria-label="Tonalidade ${escapeHtml(item.minor)} Menor (${escapeHtml(item.accidentals)})" aria-pressed="${isSelectedSlice && isMinorSel}" data-pc="${item.minorPc}" data-quality="min" style="cursor:pointer;">`;
+    svg += `<path d="${wedgePath(rInner, rMid, a1, a2)}" fill="${minFill}" stroke="var(--bg-canvas)" stroke-width="2"/>`;
+    svg += `<text x="${minPos.x.toFixed(1)}" y="${(minPos.y + 3).toFixed(1)}" fill="${minText}" font-size="11" font-weight="700" text-anchor="middle" font-family="var(--font-sans)">${escapeHtml(item.minor)}</text>`;
     if (minRole) {
       const roleP = polar(rInner + 11, midA);
-      const rColor = isSelectedSlice && isMinorSel ? '#090d16' : (isSelectedSlice ? '#dbeafe' : palette.roleMinNeighbor);
-      svg += `<text x="${roleP.x.toFixed(1)}" y="${(roleP.y + 2.5).toFixed(1)}" fill="${rColor}" font-size="8.5" font-weight="700" text-anchor="middle" font-family="JetBrains Mono, monospace">${minRole}</text>`;
+      const rColor = isSelectedSlice && isMinorSel
+        ? 'var(--fretboard-root-text)'
+        : (isSelectedSlice ? 'var(--cof-relative-text)' : 'var(--accent-secondary)');
+      svg += `<text x="${roleP.x.toFixed(1)}" y="${(roleP.y + 2.5).toFixed(1)}" fill="${rColor}" font-size="8.5" font-weight="700" text-anchor="middle" font-family="var(--font-mono)">${minRole}</text>`;
     }
     svg += `</g>`;
   });
@@ -139,10 +120,10 @@ export function renderCircleOfFifths(container, { selectedRootPc = 0, selectedQu
   // Center Hub Info
   const activeItem = items[activeIdx];
   const hubHeading = isMinorSel ? `${activeItem.minor} / ${activeItem.major}` : `${activeItem.major} / ${activeItem.minor}`;
-  svg += `<circle cx="${cx}" cy="${cy}" r="${rInner - 2}" fill="${palette.hubFill}" stroke="${palette.hubStroke}" stroke-width="2"/>`;
-  svg += `<text x="${cx}" y="${cy - 14}" fill="var(--accent-gold, #f59e0b)" font-size="17" font-weight="900" text-anchor="middle" font-family="Inter, sans-serif">${escapeHtml(hubHeading)}</text>`;
-  svg += `<text x="${cx}" y="${cy + 6}" fill="${palette.hubSub}" font-size="10.5" font-weight="600" text-anchor="middle" font-family="JetBrains Mono, monospace">Armadura: ${escapeHtml(activeItem.accidentals)}</text>`;
-  svg += `<text x="${cx}" y="${cy + 24}" fill="${palette.hubDetail}" font-size="10" font-weight="600" text-anchor="middle" font-family="Inter, sans-serif">${escapeHtml(activeItem.sharpsFlats)}</text>`;
+  svg += `<circle cx="${cx}" cy="${cy}" r="${rInner - 2}" fill="var(--bg-surface)" stroke="var(--bg-canvas)" stroke-width="2"/>`;
+  svg += `<text x="${cx}" y="${cy - 14}" fill="var(--accent-primary)" font-size="17" font-weight="800" text-anchor="middle" font-family="var(--font-sans)">${escapeHtml(hubHeading)}</text>`;
+  svg += `<text x="${cx}" y="${cy + 6}" fill="var(--text-secondary)" font-size="10.5" font-weight="600" text-anchor="middle" font-family="var(--font-mono)">Armadura: ${escapeHtml(activeItem.accidentals)}</text>`;
+  svg += `<text x="${cx}" y="${cy + 24}" fill="var(--text-muted)" font-size="10" font-weight="600" text-anchor="middle" font-family="var(--font-sans)">${escapeHtml(activeItem.sharpsFlats)}</text>`;
 
   svg += `</svg>`;
   container.innerHTML = svg;

@@ -250,7 +250,7 @@ class GuitarAudioEngine {
 
   getHumanizeVelocity(vel) {
     if (!this.humanize) return vel;
-    return Math.max(0.45, Math.min(1.0, vel * (1 + (Math.random() - 0.5) * 0.14)));
+    return Math.max(0.22, Math.min(1.38, vel * (1 + (Math.random() - 0.5) * 0.14)));
   }
 
   getHumanizeStrumMs(strumMs) {
@@ -1170,8 +1170,9 @@ class GuitarAudioEngine {
   /**
    * Percussive muted guitar chuck ("X") sound — uses pre-cached buffer (zero allocation).
    */
-  playPercussiveMute({ absTime = null, delaySec = 0 } = {}) {
+  playPercussiveMute({ absTime = null, delaySec = 0, gainScale = 1 } = {}) {
     if (this.muted) return;
+    const safeScale = Math.max(0.1, Math.min(1.5, Number(gainScale) || 1));
     const ctx = this.ensureContext();
     const now = absTime !== null
       ? Math.max(ctx.currentTime + 0.004, absTime + Math.max(0, delaySec))
@@ -1183,7 +1184,7 @@ class GuitarAudioEngine {
     filter.frequency.value = 1350;
     filter.Q.value = 1.5;
     const gain = ctx.createGain();
-    gain.gain.setValueAtTime(0.24, now);
+    gain.gain.setValueAtTime(0.24 * safeScale, now);
     gain.gain.exponentialRampToValueAtTime(0.001, now + 0.055);
     src.connect(filter);
     filter.connect(gain);
@@ -1194,34 +1195,36 @@ class GuitarAudioEngine {
     src.start(now);
   }
 
-  playChord(midis, { strumMs = 30, direction = 'down', duration = 2.0, arpeggiate = false, palmMute = false, delaySec = 0 } = {}) {
+  playChord(midis, { strumMs = 30, direction = 'down', duration = 2.0, arpeggiate = false, palmMute = false, delaySec = 0, gainScale = 1 } = {}) {
     const valid = (Array.isArray(midis) ? midis : []).filter((m) => m !== null && m !== undefined && Number.isFinite(Number(m)));
     if (!valid.length || this.muted) return;
+    const safeScale = Math.max(0.1, Math.min(1.5, Number(gainScale) || 1));
     const ctx = this.ensureContext();
     const ordered = direction === 'up' ? valid.slice().reverse() : valid.slice();
     const effStrum = arpeggiate ? 120 : this.getHumanizeStrumMs(strumMs);
     const stepSec = effStrum / 1000;
     const baseTime = ctx.currentTime + SCHEDULE_LOOKAHEAD_SEC + Math.max(0, Number(delaySec) || 0);
     ordered.forEach((m, i) => {
-      this.playNote(Number(m), duration, i * stepSec, 0.84 - i * 0.03, { palmMute, absTime: baseTime });
+      this.playNote(Number(m), duration, i * stepSec, (0.84 - i * 0.03) * safeScale, { palmMute, absTime: baseTime });
     });
   }
 
-  triggerStroke(midis, stroke, stepIdx, eighthSec) {
+  triggerStroke(midis, stroke, stepIdx, eighthSec, { gainScale = 1 } = {}) {
     if (!midis.length || stroke === '-') return;
+    const safeScale = Math.max(0.1, Math.min(1.5, Number(gainScale) || 1));
     if (stroke === 'D') {
-      this.playChord(midis, { direction: 'down', strumMs: 22, duration: Math.max(0.55, eighthSec * 2.2) });
+      this.playChord(midis, { direction: 'down', strumMs: 22, duration: Math.max(0.55, eighthSec * 2.2), gainScale: safeScale });
     } else if (stroke === 'U') {
-      this.playChord(midis.slice(-4), { direction: 'up', strumMs: 16, duration: Math.max(0.45, eighthSec * 1.8) });
+      this.playChord(midis.slice(-4), { direction: 'up', strumMs: 16, duration: Math.max(0.45, eighthSec * 1.8), gainScale: safeScale });
     } else if (stroke === 'PM') {
       const chunk = stepIdx % 4 === 0 ? midis : midis.slice(0, Math.min(4, midis.length));
-      this.playChord(chunk, { direction: 'down', strumMs: 12, duration: 0.24, palmMute: true });
+      this.playChord(chunk, { direction: 'down', strumMs: 12, duration: 0.24, palmMute: true, gainScale: safeScale });
     } else if (stroke === 'ARP') {
       const seq = [...midis, ...midis.slice(1, -1).reverse()];
       const target = seq[stepIdx % seq.length];
-      this.playNote(target, Math.max(0.65, eighthSec * 2.8), 0, stepIdx === 0 ? 0.9 : 0.78);
+      this.playNote(target, Math.max(0.65, eighthSec * 2.8), 0, (stepIdx === 0 ? 0.9 : 0.78) * safeScale);
     } else if (stroke === 'X') {
-      this.playPercussiveMute();
+      this.playPercussiveMute({ gainScale: safeScale });
     }
   }
 
@@ -1229,7 +1232,7 @@ class GuitarAudioEngine {
    * Schedules a variable-length chord bar (2..16 eighth-note steps) with optional BPM humanization.
    * Returns total nominal duration in milliseconds.
    */
-  scheduleChordBar(midis, { bpm = 104, cadence = this.chordCadence, customSteps = null, baseDelayMs = 0, sessionId = this.playbackSessionId, onBeatStep = null } = {}) {
+  scheduleChordBar(midis, { bpm = 104, cadence = this.chordCadence, customSteps = null, baseDelayMs = 0, sessionId = this.playbackSessionId, onBeatStep = null, gainScale = 1 } = {}) {
     const safeBpm = Math.max(30, Math.min(260, Number(bpm) || 104));
     const valid = (Array.isArray(midis) ? midis : []).filter((m) => m !== null && m !== undefined && Number.isFinite(Number(m)));
     const steps = Array.isArray(customSteps) && customSteps.length >= 1
@@ -1245,7 +1248,7 @@ class GuitarAudioEngine {
       const fireMs = Math.max(0, baseDelayMs + sIdx * eighthMs + humanOffset);
       this.scheduleTimer(() => {
         if (sessionId !== this.playbackSessionId) return;
-        this.triggerStroke(valid, stroke, sIdx, eighthSec);
+        this.triggerStroke(valid, stroke, sIdx, eighthSec, { gainScale });
         if (onBeatStep) onBeatStep(sIdx, Math.floor(sIdx / 2), eighthMs);
       }, fireMs);
     });
@@ -1258,7 +1261,8 @@ class GuitarAudioEngine {
    * per-tab muteMode ('same_string' | 'any_note' | 'none') & articulations.
    * Accepts an optional shared `voiceState` so muteMode carries cleanly across loop/bar boundaries.
    */
-  scheduleTabBar(tab, tuning = Theory.getTuning(), { bpm = 104, baseDelayMs = 0, sessionId = this.playbackSessionId, onCol = null, voiceState = null } = {}) {
+  scheduleTabBar(tab, tuning = Theory.getTuning(), { bpm = 104, baseDelayMs = 0, sessionId = this.playbackSessionId, onCol = null, voiceState = null, gainScale = 1 } = {}) {
+    const safeScale = Math.max(0.1, Math.min(1.5, Number(gainScale) || 1));
     const safeBpm = Math.max(30, Math.min(260, Number(bpm) || 104));
     const cols = tab?.cols || [];
     const beatMs = 60000 / safeBpm;
@@ -1328,7 +1332,7 @@ class GuitarAudioEngine {
             const { fret, tech = '', entry: entryArt = '', bendTo, bendFrom, slideFrom, exitSlide = '', vib = 0, trillTo } = noteObj;
             const spreadSec = entries.length > 1 ? idx * 0.011 : 0;
             if (fret === 'x' || fret === 'X') {
-              this.playPercussiveMute({ absTime: baseTime, delaySec: spreadSec });
+              this.playPercussiveMute({ absTime: baseTime, delaySec: spreadSec, gainScale: safeScale });
               return;
             }
             const fretNum = parseOptNum(fret);
@@ -1369,7 +1373,7 @@ class GuitarAudioEngine {
                 : (isMutedTech ? Math.max(0.14, colSec) : Math.max(1.6, colSec * 1.35));
             }
 
-            const voices = this.playNote(midi, noteDurSec, spreadSec, 0.86, {
+            const voices = this.playNote(midi, noteDurSec, spreadSec, 0.86 * safeScale, {
               palmMute: tech === 'pm',
               legato: tech === 'h' || tech === 'p' || tech === 't' || tech === 'r' || entryArt === 'h' || entryArt === 'p' || entryArt === 't',
               tech,
@@ -1514,6 +1518,10 @@ class GuitarAudioEngine {
         let itemDurMs = 0;
 
         if (item.kind === 'solo_layer') {
+          // Lead TABs sit clearly above simultaneous Backing Chords in the mix
+          const leadGainScale = item.leadGainScale ?? 1.25;
+          const backingGainScale = item.backingGainScale ?? 0.56;
+
           // Track B: Lead Solo TABs
           let tabCursorMs = 0;
           const tabs = Array.isArray(item.tabs) ? item.tabs : [];
@@ -1525,6 +1533,7 @@ class GuitarAudioEngine {
               baseDelayMs: tOffset,
               sessionId,
               voiceState: sharedTabVoiceState,
+              gainScale: leadGainScale,
               onCol: (colIdx, beatIdx, colMs) => {
                 if (onTabCol) onTabCol(idx, colIdx, beatIdx, colMs, subTabIdx);
                 if (onBeatStep) onBeatStep(idx, colIdx, beatIdx, colMs);
@@ -1533,7 +1542,7 @@ class GuitarAudioEngine {
             tabCursorMs += tDur;
           });
 
-          // Track A: Simultaneous Backing Chords (loops cleanly if lead solo is longer than 1 pass)
+          // Track A: Simultaneous Backing Chords (softer harmonic bed underneath lead TABs)
           let backingCursorMs = 0;
           const backing = Array.isArray(item.backingChords) ? item.backingChords : [];
           if (backing.length) {
@@ -1550,6 +1559,7 @@ class GuitarAudioEngine {
                   customSteps: bCh.customSteps || null,
                   baseDelayMs: bOffset,
                   sessionId,
+                  gainScale: backingGainScale,
                   onBeatStep: (stepIdx, beatIdx, eighthMs) => {
                     if (!tabs.length && onBeatStep) onBeatStep(idx, stepIdx, beatIdx, eighthMs);
                   },

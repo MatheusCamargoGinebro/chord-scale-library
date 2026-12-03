@@ -5,7 +5,7 @@
  * to index.html for navigation requests (never for JS/CSS/JSON).
  */
 
-const CACHE_NAME = 'chord-scale-library-v33';
+const CACHE_NAME = 'chord-scale-library-v37';
 const ASSETS = [
   './',
   './index.html',

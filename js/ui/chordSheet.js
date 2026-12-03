@@ -759,12 +759,20 @@ export function buildChordSheetTimeline(rawText, tuning = null) {
 
   // Map blockIdx -> { segments: [{ start, end, eventIdx }] } for lyric highlighting
   const lyricHighlights = new Map();
+  // Map blockIdx -> eventIdx for click-to-jump on any lyric line (including unchorded lead-in lines)
+  const lyricJumpEvents = new Map();
   // Map blockIdx -> eventIdx[] for chord/tab highlight
   const blockEvents = new Map();
 
   let currentSection = '';
   let pendingLeadLyrics = [];
+  let pendingLeadBlocks = [];
   let lastChordEvent = null;
+  const flushLeadBlocksTo = (evIdx) => {
+    if (!pendingLeadBlocks.length || !Number.isInteger(evIdx)) return;
+    pendingLeadBlocks.forEach((bIdx) => lyricJumpEvents.set(bIdx, evIdx));
+    pendingLeadBlocks = [];
+  };
   const occCounter = new Map();
   const nextOccKey = (secLbl, sym) => {
     const base = `${secLbl || '_'}::${sym}`;
@@ -789,6 +797,7 @@ export function buildChordSheetTimeline(rawText, tuning = null) {
     if (b.kind === 'section') {
       currentSection = b.label || '';
       pendingLeadLyrics = [];
+      pendingLeadBlocks = [];
       lastChordEvent = null;
 
       // Detect simultaneous [Solo] (chord-only backing section) immediately followed by [Tab - Solo] (lead solo tabs)!
@@ -911,6 +920,12 @@ export function buildChordSheetTimeline(rawText, tuning = null) {
       if (b.hasInlineChords && b.tokens) {
         const chordTokens = b.tokens.filter((t) => t.kind === 'chord' && t.parsed);
         const evIds = [];
+        const baseEventIdx = events.length;
+        const inlineLineChords = chordTokens.map((tok, tIdx) => ({
+          eventIdx: baseEventIdx + tIdx,
+          symbol: tok.text,
+          startCol: Math.max(0, tok.startCol),
+        }));
         chordTokens.forEach((tok) => {
           const eventIdx = events.length;
           const occKey = nextOccKey(currentSection, tok.text);
@@ -923,10 +938,14 @@ export function buildChordSheetTimeline(rawText, tuning = null) {
             kind: 'chord',
             symbol: tok.text,
             parsed: tok.parsed,
+            startCol: Math.max(0, tok.startCol),
             capo: meta.capo,
             sectionLabel: currentSection,
             occKey,
             lyricLine: '',
+            lyricRaw: '',
+            lineChords: inlineLineChords,
+            carryoverLines: [],
             lyricBefore: '',
             lyricActive: '',
             lyricAfter: '',
@@ -983,6 +1002,7 @@ export function buildChordSheetTimeline(rawText, tuning = null) {
         });
       }
       pendingLeadLyrics = [];
+      pendingLeadBlocks = [];
       lastChordEvent = null;
       continue;
     }
@@ -998,6 +1018,12 @@ export function buildChordSheetTimeline(rawText, tuning = null) {
 
       const segments = [];
       const evIds = [];
+      const baseEventIdx = events.length;
+      const lineChords = chordTokens.map((tok, tIdx) => ({
+        eventIdx: baseEventIdx + tIdx,
+        symbol: tok.text,
+        startCol: Math.max(0, tok.startCol),
+      }));
 
       const len = lyricRaw.length;
       // Character-exact column boundary (por letra, sem snap de palavra!)
@@ -1031,6 +1057,13 @@ export function buildChordSheetTimeline(rawText, tuning = null) {
             if (!lastChordEvent.lyricBlockIndices.includes(i + 1)) {
               lastChordEvent.lyricBlockIndices.push(i + 1);
             }
+            if (!Array.isArray(lastChordEvent.carryoverLines)) lastChordEvent.carryoverLines = [];
+            lastChordEvent.carryoverLines.push({
+              blockIdx: i + 1,
+              raw: lyricRaw,
+              endCol: firstStart,
+              lineChords,
+            });
             lastChordEvent.carryoverText = lastChordEvent.carryoverText
               ? `${lastChordEvent.carryoverText} ${carryText.trim()}`
               : carryText.trim();
@@ -1090,10 +1123,14 @@ export function buildChordSheetTimeline(rawText, tuning = null) {
           kind: 'chord',
           symbol: tok.text,
           parsed: tok.parsed,
+          startCol: Math.max(0, tok.startCol),
           capo: meta.capo,
           sectionLabel: currentSection,
           occKey,
           lyricLine: lyricRaw.trim(),
+          lyricRaw,
+          lineChords,
+          carryoverLines: [],
           lyricBefore,
           lyricActive,
           lyricAfter,
@@ -1112,8 +1149,11 @@ export function buildChordSheetTimeline(rawText, tuning = null) {
       });
 
       blockEvents.set(i, evIds);
+      if (evIds.length) flushLeadBlocksTo(evIds[0]);
       if (hasPairedLyric) {
         lyricHighlights.set(i + 1, { segments, chordBlockIdx: i });
+        const lineJumpEv = segments.length ? segments[0].eventIdx : evIds[0];
+        if (Number.isInteger(lineJumpEv)) lyricJumpEvents.set(i + 1, lineJumpEv);
         i += 1;
       }
       continue;
@@ -1134,16 +1174,25 @@ export function buildChordSheetTimeline(rawText, tuning = null) {
           text: b.raw,
         };
         lyricHighlights.set(i, { segments: [carrySeg], chordBlockIdx: lastChordEvent.blockIdx });
+        lyricJumpEvents.set(i, lastChordEvent.eventIdx);
         lastChordEvent.segments.push(carrySeg);
         lastChordEvent.isHeldAfterLyric = false;
         if (!lastChordEvent.lyricBlockIndices.includes(i)) {
           lastChordEvent.lyricBlockIndices.push(i);
         }
+        if (!Array.isArray(lastChordEvent.carryoverLines)) lastChordEvent.carryoverLines = [];
+        lastChordEvent.carryoverLines.push({
+          blockIdx: i,
+          raw: b.raw,
+          endCol: b.raw.length,
+          lineChords: [],
+        });
         lastChordEvent.carryoverText = lastChordEvent.carryoverText
           ? `${lastChordEvent.carryoverText} · ${b.raw.trim()}`
           : b.raw.trim();
       } else if (currentSection || events.length > 0) {
         pendingLeadLyrics.push(b.raw.trim());
+        pendingLeadBlocks.push(i);
       }
     }
   }
@@ -1153,6 +1202,7 @@ export function buildChordSheetTimeline(rawText, tuning = null) {
     events,
     meta,
     lyricHighlights,
+    lyricJumpEvents,
     blockEvents,
   };
 }
@@ -1295,7 +1345,8 @@ function renderSegmentedLyricHTML(raw, segments, activeEventIdx, { stageSync = f
       const isNow = stageSync && seg.eventIdx === activeEventIdx;
       const ordAttr = Number.isInteger(seg.ord) ? ` data-cs-seg-ord="${seg.ord}"` : '';
       const hoverAttr = interactive && seg.symbol ? ` data-cs-hover-chord="${escapeHtml(seg.symbol)}"` : '';
-      html += `<span class="cs-lyric-seg${isNow ? ' is-active-seg' : ''}" data-cs-seg="${seg.eventIdx}"${ordAttr}${hoverAttr}>${escapeHtml(slice)}</span>`;
+      const jumpTitle = stageSync ? ' title="Clique para pular a música para este trecho"' : '';
+      html += `<span class="cs-lyric-seg${isNow ? ' is-active-seg' : ''}" data-cs-seg="${seg.eventIdx}"${ordAttr}${hoverAttr}${jumpTitle}>${escapeHtml(slice)}</span>`;
     }
     cursor = e;
   }
@@ -1374,9 +1425,9 @@ export function renderChordSheetHTML(rawText, {
 
   const effectiveTuning = tuning || Theory.getTuning();
   const useTimeline = Boolean(stageSync || interactive);
-  const { blocks, lyricHighlights, blockEvents } = useTimeline
+  const { blocks, lyricHighlights, lyricJumpEvents, blockEvents } = useTimeline
     ? buildChordSheetTimeline(rawText, effectiveTuning)
-    : { blocks: parseChordSheet(rawText), lyricHighlights: new Map(), blockEvents: new Map() };
+    : { blocks: parseChordSheet(rawText), lyricHighlights: new Map(), lyricJumpEvents: new Map(), blockEvents: new Map() };
 
   const linesHtml = blocks.map((b, idx) => {
     if (b.kind === 'blank') {
@@ -1410,10 +1461,12 @@ export function renderChordSheetHTML(rawText, {
     // Lyric line
     const hl = lyricHighlights.get(idx);
     const hasActiveLyric = stageSync && hl && hl.segments.some((s) => s.eventIdx === activeEventIdx);
+    const jumpEv = stageSync && lyricJumpEvents?.has(idx) ? lyricJumpEvents.get(idx) : -1;
+    const jumpAttr = jumpEv >= 0 ? ` data-cs-jump-event="${jumpEv}"` : '';
     const inner = useTimeline && hl
       ? renderSegmentedLyricHTML(b.raw, hl.segments, activeEventIdx, { stageSync, interactive })
       : escapeHtml(b.raw);
-    return `<div class="cs-line cs-line-lyric${hasActiveLyric ? ' is-active-line' : ''}" data-cs-lyric-block="${idx}">${inner}</div>`;
+    return `<div class="cs-line cs-line-lyric${hasActiveLyric ? ' is-active-line' : ''}${jumpEv >= 0 ? ' cs-lyric-jumpable' : ''}" data-cs-lyric-block="${idx}"${jumpAttr}>${inner}</div>`;
   }).join('');
 
   return `<div class="cs-sheet-view" style="font-size:${safeSize}px;">${linesHtml}</div>`;

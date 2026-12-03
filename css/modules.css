@@ -390,6 +390,56 @@
   display: flex;
   align-items: center;
   gap: 8px;
+  flex-wrap: wrap;
+}
+
+.stage-shortcuts-hint {
+  margin-top: 6px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 11.5px;
+}
+
+.stage-shortcuts-hint kbd {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+}
+
+/* Freeze active sweep animations cleanly when Stage Mode is paused via Space */
+.stage-overlay.is-stage-paused .is-sweeping,
+.stage-overlay.is-stage-paused .stage-hud-progress-fill.running,
+.stage-overlay.is-stage-paused .stage-chord-card.playing::before,
+.stage-overlay.is-stage-paused .stage-chord-card.playing .stage-chord-title-sweep,
+.stage-overlay.is-stage-paused .mini-strum-cell.is-now,
+.stage-overlay.is-stage-paused .stage-tab-note.is-now {
+  animation-play-state: paused;
+}
+
+.stage-lyrics-block .cs-lyric-jumpable {
+  cursor: pointer;
+  border-radius: var(--radius-sm);
+  transition: background var(--transition-fast);
+}
+
+.stage-lyrics-block .cs-lyric-jumpable:hover {
+  background: var(--bg-surface-hover);
+}
+
+.stage-lyrics-block .cs-lyric-seg {
+  cursor: pointer;
+}
+
+.stage-lyrics-block .cs-tab-block[data-cs-event] {
+  cursor: pointer;
 }
 
 .beat-dot {
@@ -2720,7 +2770,7 @@
   top: 0;
   z-index: 12;
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-columns: auto minmax(0, 1fr);
   gap: 18px;
   align-items: center;
   padding: 14px 18px;
@@ -2801,16 +2851,61 @@
   display: flex;
   flex-direction: column;
   min-width: 0;
-  padding: 0 12px;
+  padding: 0 4px 0 16px;
   border-left: 1px solid var(--border-subtle);
-  border-right: 1px solid var(--border-subtle);
+  overflow-x: auto;
 }
 
 .stage-hud-lyric-now {
-  font-size: clamp(1.1rem, 2.1vw, 1.45rem);
+  font-size: clamp(1rem, 1.85vw, 1.32rem);
   font-weight: 700;
-  line-height: 1.38;
+  line-height: 1.35;
   color: var(--text-primary);
+}
+
+.hud-aligned-pair {
+  display: block;
+  min-width: max-content;
+}
+
+.hud-chord-cue-row,
+.hud-lyric-mono {
+  font-family: var(--font-mono);
+  letter-spacing: 0;
+  white-space: pre;
+  font-variant-ligatures: none;
+}
+
+.hud-chord-cue-row {
+  line-height: 1.25;
+  font-weight: 800;
+  color: var(--text-muted);
+}
+
+.hud-chord-cue-inline {
+  margin-top: 4px;
+}
+
+.hud-cue-chord {
+  color: var(--text-secondary);
+  font-weight: 800;
+}
+
+.hud-cue-chord.is-past {
+  color: var(--text-muted);
+  opacity: 0.55;
+}
+
+.hud-cue-chord.is-current {
+  color: var(--accent-primary);
+}
+
+.hud-cue-chord.is-next {
+  color: var(--accent-secondary);
+  background: var(--accent-secondary-soft);
+  border-radius: 3px;
+  text-decoration: underline;
+  text-underline-offset: 2px;
 }
 
 .hud-lyric-lead {
@@ -2843,7 +2938,7 @@
 }
 
 .hud-lyric-carry {
-  margin-top: 2px;
+  margin-top: 4px;
 }
 
 .hud-lyric-inst {
@@ -2852,28 +2947,27 @@
 }
 
 .stage-hud-lyric-next {
-  margin-top: 6px;
-  font-size: 13.5px;
+  margin-top: 8px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--border-subtle);
+  font-size: clamp(0.88rem, 1.45vw, 1.05rem);
   color: var(--text-secondary);
-  opacity: 0.65;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-x: auto;
 }
 
-.stage-hud-next {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  min-width: 96px;
-  opacity: 0.6;
+.hud-next-aligned {
+  display: block;
 }
 
-.stage-hud-next-chord {
-  font-size: clamp(1.25rem, 2.2vw, 1.7rem);
-  font-weight: 800;
-  color: var(--text-primary);
-  text-align: right;
+.hud-next-lyric-text {
+  color: var(--text-secondary);
+  font-weight: 600;
+}
+
+.hud-next-inst,
+.hud-next-plain {
+  font-size: 0.9em;
+  color: var(--text-secondary);
 }
 
 .cs-empty {
